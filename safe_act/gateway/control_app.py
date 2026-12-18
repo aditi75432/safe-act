@@ -330,3 +330,88 @@ def get_audit(limit: int = 30) -> dict[str, Any]:
 def verify_audit() -> dict[str, Any]:
     store, _, _ = _init_services()
     return store.verify_audit_chain()
+
+
+# --- Live BigQuery Verification, State Inspector & Concurrent Replay Stress Test ---
+from concurrent.futures import ThreadPoolExecutor
+from google.cloud import bigquery
+
+
+class ReplayRaceReq(BaseModel):
+    capability_jwt: str
+    tx_id: str
+    action: str
+    amount_usd: float
+    threads: int = Field(default=8, ge=2, le=16)
+
+
+@app.get("/state/{tx_id}")
+def get_live_tx_state(tx_id: str) -> dict[str, Any]:
+    """Return live authoritative Firestore state for a transaction."""
+    store, _, _ = _init_services()
+    state = store.get_tx_state(tx_id)
+    if not state:
+        raise HTTPException(status_code=404, detail=f"No live state for tx {tx_id}")
+    return state
+
+
+@app.get("/cases/live-bq")
+def get_live_bigquery_stats() -> dict[str, Any]:
+    """Run a live read-only BigQuery verification query against all 590,540 Vesta rows."""
+    settings = get_settings()
+    t0 = time.perf_counter()
+    try:
+        bq = bigquery.Client(project=settings.gcp_project_id)
+        sql = f"""
+        SELECT
+            (SELECT COUNT(*) FROM `{settings.gcp_project_id}.{settings.bq_dataset}.vesta_transactions`) AS tx_rows,
+            (SELECT COUNT(*) FROM `{settings.gcp_project_id}.{settings.bq_dataset}.vesta_identity`) AS id_rows,
+            (SELECT COUNTIF(isFraud = 1) FROM `{settings.gcp_project_id}.{settings.bq_dataset}.vesta_transactions`) AS total_fraud_rows
+        """
+        row = list(bq.query(sql).result())[0]
+        return {
+            "live_bigquery": True,
+            "project_id": settings.gcp_project_id,
+            "dataset": settings.bq_dataset,
+            "tx_rows": int(row["tx_rows"]),
+            "id_rows": int(row["id_rows"]),
+            "total_fraud_rows": int(row["total_fraud_rows"]),
+            "query_ms": round((time.perf_counter() - t0) * 1000, 1),
+        }
+    except Exception as exc:
+        return {"live_bigquery": False, "error": str(exc)}
+
+
+@app.post("/scenarios/replay-race")
+def run_concurrent_replay_race(req: ReplayRaceReq) -> dict[str, Any]:
+    """Fire N simultaneous execution attempts with the same capability jti against Firestore."""
+    _, _, gw = _init_services()
+    t0 = time.perf_counter()
+
+    def _attempt(_: int) -> dict[str, Any]:
+        return gw.authorize_and_execute(
+            capability_jwt=req.capability_jwt,
+            requested_tx_id=req.tx_id,
+            requested_action=req.action,
+            requested_amount_usd=req.amount_usd,
+            dry_run=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=req.threads) as pool:
+        outcomes = list(pool.map(_attempt, range(req.threads)))
+
+    allowed = sum(1 for o in outcomes if o["allowed"])
+    single_use_blocked = sum(1 for o in outcomes if (not o["allowed"]) and o["primary_reason"] == "single_use")
+    other_blocked = req.threads - allowed - single_use_blocked
+    return {
+        "threads": req.threads,
+        "preset": gw.preset,
+        "allowed_count": allowed,
+        "single_use_blocked": single_use_blocked,
+        "other_blocked": other_blocked,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+        "outcomes": [
+            {"allowed": o["allowed"], "reason": o["primary_reason"], "exec_ms": o["exec_ms"]}
+            for o in outcomes
+        ],
+    }

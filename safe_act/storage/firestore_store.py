@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import threading
 import time
 from google.api_core.exceptions import Aborted
 from typing import Any
@@ -48,6 +49,7 @@ class FirestoreECAStore:
         self.namespace = namespace
         self.db = firestore.Client(project=self.project_id)
         self._root = self.db.collection("namespaces").document(self.namespace)
+        self._audit_lock = threading.Lock()
         log_event(logger, "firestore_store_init", project_id=self.project_id, namespace=self.namespace)
 
     # --- Collection helpers ---
@@ -248,7 +250,7 @@ class FirestoreECAStore:
         for attempt in range(6):
             try:
                 return _txn(self.db.transaction())
-            except Aborted:
+            except (Aborted, ValueError):
                 # Re-check if another concurrent thread already consumed this jti (replay blocked!)
                 if enforce_single_use and cap_ref.get().exists:
                     return False, "single_use", {"detail": f"Capability {jti} already consumed under concurrent race"}
@@ -292,12 +294,13 @@ class FirestoreECAStore:
             return full_entry
 
         entry = None
-        for attempt in range(6):
-            try:
-                entry = _append_txn(self.db.transaction())
-                break
-            except Aborted:
-                time.sleep(0.04 * (attempt + 1) + random.uniform(0.0, 0.05))
+        with self._audit_lock:
+            for attempt in range(8):
+                try:
+                    entry = _append_txn(self.db.transaction())
+                    break
+                except (Aborted, ValueError):
+                    time.sleep(0.06 * (attempt + 1) + random.uniform(0.0, 0.08))
         if entry is None:
             raise RuntimeError("Audit append aborted after retries")
         # External checkpoint anchor into append-only Google Cloud Logging
