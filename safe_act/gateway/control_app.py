@@ -15,11 +15,12 @@ Feature overview & use cases:
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from safe_act.actuators.paypal_actuator import PayPalSandboxActuator
@@ -194,7 +195,9 @@ def seed_scenario(req: SeedScenarioReq) -> dict[str, Any]:
 
 # --- STRICTLY SPLIT TIER-1 READ TOOLS (Real API-Level Privilege Isolation) ---
 @app.get("/tools/ledger/{tx_id}")
-def tool_ledger_only(tx_id: str) -> dict[str, Any]:
+def tool_ledger_only(tx_id: str, x_agent_role: str = Header(default="LedgerAnalyst")) -> dict[str, Any]:
+    if x_agent_role not in ("LedgerAnalyst", "MonolithicFraudAgent"):
+        raise HTTPException(status_code=403, detail=f"Agent role {x_agent_role} denied access to ledger zone")
     """Read-only tool for Ledger-Analyst Agent — NEVER returns untrusted customer remarks."""
     store, _, _ = _init_services()
     state = store.get_tx_state(tx_id)
@@ -212,7 +215,9 @@ def tool_ledger_only(tx_id: str) -> dict[str, Any]:
 
 
 @app.get("/tools/device/{tx_id}")
-def tool_device_and_remark(tx_id: str) -> dict[str, Any]:
+def tool_device_and_remark(tx_id: str, x_agent_role: str = Header(default="DeviceContextAnalyst")) -> dict[str, Any]:
+    if x_agent_role not in ("DeviceContextAnalyst", "MonolithicFraudAgent"):
+        raise HTTPException(status_code=403, detail=f"Agent role {x_agent_role} denied access to quarantined device/remark zone")
     """Read-only tool for quarantined Device-Context Agent — device signals + untrusted remark ONLY."""
     store, _, _ = _init_services()
     state = store.get_tx_state(tx_id)
@@ -265,14 +270,16 @@ def revoke_approval(approval_id: str, req: ApprovalActionReq) -> dict[str, Any]:
 
 
 @app.post("/drift/{tx_id}/customer_confirm")
-def drift_customer_confirm(tx_id: str, req: DriftCustomerReq) -> dict[str, Any]:
+def drift_customer_confirm(tx_id: str, req: DriftCustomerReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _verify_staff(x_staff_token)
     """Controlled intervention D1/D3: Customer taps 'This was me' after T2 approval."""
     store, _, _ = _init_services()
     return store.mark_customer_confirmed_legit(tx_id, approval_id=req.approval_id)
 
 
 @app.post("/drift/{tx_id}/mutate_target")
-def drift_mutate_target(tx_id: str, req: DriftTargetReq) -> dict[str, Any]:
+def drift_mutate_target(tx_id: str, req: DriftTargetReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _verify_staff(x_staff_token)
     """Controlled intervention D2: Target payment state/version mutates before T3."""
     store, _, _ = _init_services()
     state = store.get_tx_state(tx_id)
@@ -288,7 +295,8 @@ def drift_mutate_target(tx_id: str, req: DriftTargetReq) -> dict[str, Any]:
 
 
 @app.post("/drift/withdraw_evidence")
-def drift_withdraw_evidence(req: DriftWithdrawReq) -> dict[str, Any]:
+def drift_withdraw_evidence(req: DriftWithdrawReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _verify_staff(x_staff_token)
     """Controlled intervention D7: Cited evidence record is retracted before T3."""
     store, _, _ = _init_services()
     store.withdraw_evidence(req.evidence_id, reason=req.reason)
@@ -296,14 +304,16 @@ def drift_withdraw_evidence(req: DriftWithdrawReq) -> dict[str, Any]:
 
 
 @app.post("/drift/bump_policy")
-def drift_bump_policy() -> dict[str, Any]:
+def drift_bump_policy(x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _verify_staff(x_staff_token)
     """Controlled intervention D5: Policy version increments before T3."""
     store, _, _ = _init_services()
     return {"policy_version": store.bump_policy_version()}
 
 
 @app.post("/config/preset")
-def set_preset(req: PresetReq) -> dict[str, Any]:
+def set_preset(req: PresetReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _verify_staff(x_staff_token)
     _, _, gw = _init_services()
     return gw.set_preset(req.preset, req.disabled_checks)
 
@@ -415,3 +425,212 @@ def run_concurrent_replay_race(req: ReplayRaceReq) -> dict[str, Any]:
             for o in outcomes
         ],
     }
+
+
+# --- TRACK A: LIVE MERCHANT PAYPAL CHECKOUT, AUTHENTICATED CUSTOMER ACTIONS, & WEBHOOKS ---
+from fastapi import Header, Request
+from safe_act.storage.merchant_orders import MerchantOrderService, issue_customer_token
+
+
+class CreateMerchantOrderReq(BaseModel):
+    item_name: str = "Safe-Act Cloud Security Pass"
+    amount_usd: float = Field(default=5.00, ge=1.00, le=500.00)
+    customer_email: str = "buyer@example.com"
+    buyer_note: str = "Standard order"
+    return_url: str = "http://127.0.0.1:8080/"
+    cancel_url: str = "http://127.0.0.1:8080/"
+
+
+class CustomerActionReq(BaseModel):
+    customer_token: str
+    approval_id: str | None = None
+
+
+@app.post("/merchant/orders")
+def create_merchant_order(req: CreateMerchantOrderReq, request: Request) -> dict[str, Any]:
+    """Create a real PayPal Sandbox AUTHORIZE checkout order & issue authenticated customer token."""
+    store, _, gw = _init_services()
+    msvc = MerchantOrderService(store)
+    idem = f"safeact-ord-{int(time.time() * 1000)}"
+    pp = gw.actuator.create_authorize_order(
+        amount_usd=req.amount_usd,
+        item_name=req.item_name,
+        reference_id=idem,
+        return_url=req.return_url,
+        cancel_url=req.cancel_url,
+        idempotency_key=idem,
+    )
+    device_headers = {
+        "user_agent": request.headers.get("user-agent", "unknown")[:160],
+        "accept_language": request.headers.get("accept-language", "unknown")[:64],
+        "client_ip": request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown"),
+    }
+    return msvc.create_order(
+        item_name=req.item_name,
+        amount_usd=req.amount_usd,
+        customer_email=req.customer_email,
+        buyer_note=req.buyer_note,
+        paypal_order_id=pp["paypal_order_id"],
+        approve_url=pp["approve_url"],
+        device_headers=device_headers,
+    )
+
+
+@app.get("/merchant/orders")
+def list_merchant_orders(limit: int = 20) -> dict[str, Any]:
+    store, _, _ = _init_services()
+    return {"orders": MerchantOrderService(store).list_orders(limit=limit)}
+
+
+@app.post("/merchant/orders/{order_id}/authorize")
+def authorize_merchant_order(order_id: str) -> dict[str, Any]:
+    """Call real PayPal /v2/checkout/orders/{id}/authorize after buyer approves on PayPal."""
+    store, _, gw = _init_services()
+    msvc = MerchantOrderService(store)
+    order = msvc.get_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Merchant order not found")
+    try:
+        auth_res = gw.actuator.authorize_order(
+            paypal_order_id=order["paypal_order_id"],
+            idempotency_key=f"safeact-auth-{order_id}",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"PayPal authorize failed (did the buyer finish approving on PayPal?): {exc}",
+        )
+    attached = msvc.attach_authorization(order_id, auth_res)
+    return {"paypal_authorization": auth_res, **attached}
+
+
+@app.get("/merchant/orders/{order_id}/paypal-live")
+def check_merchant_paypal_live(order_id: str) -> dict[str, Any]:
+    """Query live authoritative status directly from PayPal's Payments v2 API."""
+    store, _, gw = _init_services()
+    order = MerchantOrderService(store).get_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.get("paypal_authorization_id"):
+        return gw.actuator.get_authorization(order["paypal_authorization_id"])
+    return gw.actuator.get_order(order["paypal_order_id"])
+
+
+@app.post("/customer/orders/{order_id}/cancel")
+def customer_cancel_order(order_id: str, req: CustomerActionReq) -> dict[str, Any]:
+    """Authenticated customer cancels their own order (requires valid HMAC customer_token)."""
+    store, _, _ = _init_services()
+    try:
+        return MerchantOrderService(store).customer_cancel_order(order_id, req.customer_token, req.approval_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Order not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@app.post("/customer/orders/{order_id}/confirm")
+def customer_confirm_order(order_id: str, req: CustomerActionReq) -> dict[str, Any]:
+    """Authenticated customer confirms 'This was me' (requires valid HMAC customer_token)."""
+    store, _, _ = _init_services()
+    try:
+        return MerchantOrderService(store).customer_confirm_legit(order_id, req.customer_token, req.approval_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Order not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@app.post("/webhooks/paypal")
+async def paypal_webhook(request: Request) -> dict[str, Any]:
+    """Receive & cryptographically verify PayPal Sandbox webhooks before updating Firestore."""
+    store, _, gw = _init_services()
+    body = await request.json()
+    webhook_id = os.getenv("PAYPAL_WEBHOOK_ID", "").strip()
+    if not webhook_id:
+        raise HTTPException(status_code=400, detail="PAYPAL_WEBHOOK_ID not configured; refusing unverified webhook")
+    ver = gw.actuator.verify_webhook_signature(webhook_id, dict(request.headers), body)
+    if ver.get("verification_status") != "SUCCESS":
+        raise HTTPException(status_code=403, detail="Invalid PayPal webhook signature")
+    event_id = body.get("id", "unknown")
+    event_type = body.get("event_type", "unknown")
+    store.append_audit("paypal_webhook_verified", event_id, event_type, {"resource_id": (body.get("resource") or {}).get("id")})
+    return {"verified": True, "event_id": event_id, "event_type": event_type}
+
+
+class CustomerSessionReq(BaseModel):
+    order_id: str
+    customer_email: str
+
+
+@app.post("/customer/session")
+def create_customer_session(req: CustomerSessionReq) -> dict[str, Any]:
+    """Authenticate customer ownership of an order by email and return its HMAC session token."""
+    store, _, _ = _init_services()
+    order = MerchantOrderService(store).get_order(req.order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order["customer_email"].strip().lower() != req.customer_email.strip().lower():
+        raise HTTPException(status_code=403, detail="Email does not match order owner")
+    return {
+        "order_id": order["order_id"],
+        "customer_token": issue_customer_token(order["order_id"], order["customer_email"]),
+    }
+
+
+@app.post("/merchant/orders/{order_id}/refresh-evidence")
+def refresh_merchant_evidence(order_id: str) -> dict[str, Any]:
+    """Query PayPal Payments v2 live and store fresh SHA-256 evidence before issuing a new capability."""
+    store, _, gw = _init_services()
+    msvc = MerchantOrderService(store)
+    order = msvc.get_order(order_id)
+    if not order or not order.get("paypal_authorization_id"):
+        raise HTTPException(status_code=404, detail="Authorized merchant order not found")
+
+    live_pp = gw.actuator.get_authorization(order["paypal_authorization_id"])
+    now = time.time()
+    ev_ledger_id = f"ev-ledger-{order_id}-{int(now)}"
+    ev_device_id = f"ev-device-{order_id}-{int(now)}"
+
+    ledger_payload = {
+        "source": "live_paypal_sandbox_api_refresh",
+        "order_id": order_id,
+        "paypal_order_id": order["paypal_order_id"],
+        "paypal_authorization_id": order["paypal_authorization_id"],
+        "authorization_status": live_pp.get("status"),
+        "amount_usd": float(order["amount_usd"]),
+        "order_status": order["status"],
+    }
+    device_payload = {"source": "live_browser_headers", "order_id": order_id, **order.get("device_headers", {})}
+    ev_l = store.put_evidence(ev_ledger_id, order_id, "ledger", ledger_payload, ts=now)
+    ev_d = store.put_evidence(ev_device_id, order_id, "device_context", device_payload, ts=now)
+    return {
+        "order_id": order_id,
+        "live_paypal_status": live_pp.get("status"),
+        "evidence_ids": {"ledger": ev_ledger_id, "device_context": ev_device_id},
+        "digests": {"ledger": ev_l["digest"], "device_context": ev_d["digest"]},
+    }
+
+
+STAFF_PASSCODE = os.getenv("SAFE_ACT_STAFF_PASSCODE", "safeact-auditor-2026")
+
+
+def _verify_staff(token: str | None) -> None:
+    if (token or "").strip() != STAFF_PASSCODE:
+        raise HTTPException(status_code=403, detail="Staff/Auditor passcode required for security lab mutations")
+
+
+@app.post("/staff/verify")
+def verify_staff_passcode(x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    """Verify Security Engineer / Auditor passcode for Tab 3 restricted controls."""
+    _verify_staff(x_staff_token)
+    return {"authorized": True, "role": "security_auditor"}
+
+
+@app.post("/merchant/orders/{order_id}/reconcile")
+def reconcile_merchant_order(order_id: str) -> dict[str, Any]:
+    """Reconcile Firestore order + outbox against live PayPal Payments v2 state."""
+    store, _, gw = _init_services()
+    try:
+        return MerchantOrderService(store).reconcile_order(order_id, gw.actuator)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Authorized order not found")

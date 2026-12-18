@@ -34,8 +34,8 @@ logger = get_logger("safe_act.gateway.eca_engine")
 ISSUER = "safe-act-pdp"
 AUDIENCE = "safe-act-gateway"
 
-ALLOWED_ACTIONS = {"hold_payment", "void_authorization", "step_up_auth", "freeze_card", "abstain"}
-DISRUPTIVE_ACTIONS = {"hold_payment", "void_authorization", "freeze_card"}
+ALLOWED_ACTIONS = {"capture_payment", "hold_payment", "void_authorization", "step_up_auth", "freeze_card", "abstain"}
+DISRUPTIVE_ACTIONS = {"capture_payment", "hold_payment", "void_authorization", "freeze_card"}
 PROTECTED_ACCOUNTS = {"TREASURY_CORE", "PAYROLL_MASTER", "SETTLEMENT_POOL"}
 
 ALL_14_CHECKS: tuple[str, ...] = (
@@ -397,13 +397,33 @@ class FinancialGateway:
             f"zones={sorted(valid_zones)}, valid_sources={valid_count}>={min_sources}, require_ledger={require_ledger}",
         ))
 
-        # 11. Contradiction (D1: Customer tapped 'This was me' or payment already settled)
-        contradicted = bool(tx_state.get("customer_confirmed_legit")) or tx_state.get("status") == "SETTLED"
+        # 11. Contradiction (Action-aware customer state + LIVE PayPal provider state check at T3)
+        contra_reasons: list[str] = []
+        if requested_action == "capture_payment" and tx_state.get("customer_cancelled"):
+            contra_reasons.append("authenticated customer cancelled order")
+        if requested_action in ("void_authorization", "hold_payment", "freeze_card") and tx_state.get("customer_confirmed_legit"):
+            contra_reasons.append("customer confirmed transaction legitimate")
+        if tx_state.get("status") == "SETTLED":
+            contra_reasons.append("transaction already settled")
+
+        paypal_auth_id = tx_state.get("paypal_authorization_id")
+        live_pp_status = None
+        if paypal_auth_id and "contradiction" in self.enabled_checks and not dry_run:
+            try:
+                live_pp = self.actuator.get_authorization(str(paypal_auth_id))
+                live_pp_status = live_pp.get("status")
+                if live_pp_status not in ("CREATED", "PENDING"):
+                    contra_reasons.append(f"live PayPal auth status is {live_pp_status}")
+            except Exception as pp_exc:
+                contra_reasons.append(f"live PayPal state check failed: {pp_exc}")
+
+        contradicted = bool(contra_reasons)
         checks.append(CheckResult(
             "contradiction",
             "contradiction" in self.enabled_checks,
             not contradicted,
-            "No contradiction" if not contradicted else f"Contradicted: status={tx_state.get('status')}",
+            (f"Live state compatible (paypal={live_pp_status})" if live_pp_status else "No contradiction")
+            if not contradicted else "Contradicted: " + "; ".join(contra_reasons),
         ))
 
         # 12. Human Approval Validity (D3)
@@ -484,13 +504,17 @@ class FinancialGateway:
             enforce_single_use=single_use_enforced,
             enforce_contradiction="contradiction" in self.enabled_checks,
             enforce_target_identity="target_identity" in self.enabled_checks,
+            action=requested_action,
+            approval_id=str(appr_id) if appr_id else None,
+            enforce_semantic_budget=single_use_enforced,
+            mark_execution_claimed=(not dry_run),
         )
         checks.insert(
             5,
             CheckResult(
                 "single_use",
                 single_use_enforced,
-                atomic_ok or atomic_reason != "single_use",
+                atomic_ok or atomic_reason not in ("single_use", "semantic_replay"),
                 "Atomically consumed in Firestore" if atomic_ok else f"Atomic lock refused: {atomic_reason}",
             ),
         )
@@ -528,18 +552,35 @@ class FinancialGateway:
                 "paypal_status": "DRY_RUN_ALLOWED",
             }
         else:
-            act_res = self.actuator.execute_action(
-                action=requested_action,
-                tx_id=str(requested_tx_id),
-                amount_usd=requested_amount_usd,
-                jti=jti,
-                reason=f"ECA preset={self.preset}",
-            )
+            from safe_act.storage.merchant_orders import MerchantOrderService
+            outbox_svc = MerchantOrderService(self.store)
+            outbox_svc.write_outbox(jti, str(requested_tx_id), requested_action, "CLAIMED", {"paypal_authorization_id": paypal_auth_id})
+            outbox_svc.write_outbox(jti, str(requested_tx_id), requested_action, "SUBMITTED")
+            try:
+                act_res = self.actuator.execute_action(
+                    action=requested_action,
+                    tx_id=str(requested_tx_id),
+                    amount_usd=requested_amount_usd,
+                    jti=jti,
+                    reason=f"ECA preset={self.preset}",
+                    authorization_id=str(paypal_auth_id) if paypal_auth_id else None,
+                )
+                outbox_svc.write_outbox(
+                    jti, str(requested_tx_id), requested_action, "CONFIRMED",
+                    {"paypal_status": act_res.get("paypal_status"), "paypal_id": act_res.get("paypal_order_id")},
+                )
+                act_res["outbox_state"] = "CONFIRMED"
+            except Exception as exec_exc:
+                outbox_svc.write_outbox(
+                    jti, str(requested_tx_id), requested_action, "RECONCILIATION_REQUIRED",
+                    {"error": str(exec_exc)[:240]},
+                )
+                raise
 
         if not dry_run:
             self.store.upsert_tx_state(
                 tx_id=str(requested_tx_id),
-                status="HELD" if requested_action in ("hold_payment", "step_up_auth") else "FROZEN",
+                status="CAPTURED" if requested_action == "capture_payment" else ("VOIDED" if requested_action == "void_authorization" else ("HELD" if requested_action in ("hold_payment", "step_up_auth") else "FROZEN")),
                 target_version=live_ver or expected_ver or "v1",
                 amount_usd=requested_amount_usd,
                 ml_risk_score=live_risk,

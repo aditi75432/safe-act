@@ -86,6 +86,8 @@ async def proxy_control(path: str, request: Request) -> JSONResponse:
     if request.url.query:
         url = f"{url}?{request.url.query}"
     headers = _cloud_run_id_headers(base)
+    if request.headers.get("x-staff-token"):
+        headers["X-Staff-Token"] = request.headers["x-staff-token"]
     body = await request.body()
     if body:
         headers["Content-Type"] = "application/json"

@@ -203,6 +203,10 @@ class FirestoreECAStore:
         enforce_single_use: bool = True,
         enforce_contradiction: bool = True,
         enforce_target_identity: bool = True,
+        action: str = "",
+        approval_id: str | None = None,
+        enforce_semantic_budget: bool = True,
+        mark_execution_claimed: bool = True,
     ) -> tuple[bool, str, dict[str, Any]]:
         """Atomically verify & consume a capability inside a Firestore pessimistic transaction.
 
@@ -211,19 +215,39 @@ class FirestoreECAStore:
         and 15 receive `single_use` rejection.
         """
         cap_ref = self._col("consumed_caps").document(jti)
+        op_key = f"{tx_id}__{action}" if action else ""
+        op_ref = self._col("consumed_ops").document(op_key) if op_key else None
+        appr_use_ref = self._col("consumed_approvals").document(approval_id) if approval_id else None
         state_ref = self._col("tx_state").document(str(tx_id))
 
         @firestore.transactional
         def _txn(transaction: firestore.Transaction) -> tuple[bool, str, dict[str, Any]]:
             cap_snap = cap_ref.get(transaction=transaction)
             state_snap = state_ref.get(transaction=transaction)
+            op_snap = op_ref.get(transaction=transaction) if (op_ref and enforce_semantic_budget) else None
+            appr_snap = appr_use_ref.get(transaction=transaction) if (appr_use_ref and enforce_semantic_budget) else None
 
             if enforce_single_use and cap_snap.exists:
                 return False, "single_use", {"detail": f"Capability {jti} already consumed"}
 
+            if op_snap is not None and op_snap.exists:
+                prev_jti = (op_snap.to_dict() or {}).get("jti")
+                return False, "semantic_replay", {
+                    "detail": f"Semantic execution budget exhausted: {action} on {tx_id} already executed via {prev_jti}"
+                }
+
+            if appr_snap is not None and appr_snap.exists:
+                prev_jti = (appr_snap.to_dict() or {}).get("jti")
+                return False, "semantic_replay", {
+                    "detail": f"Approval {approval_id} already consumed via {prev_jti}"
+                }
+
             state = state_snap.to_dict() if state_snap.exists else {}
-            if enforce_contradiction and state.get("customer_confirmed_legit"):
-                return False, "contradiction", {"detail": "Authoritative state shows customer confirmed transaction"}
+            if enforce_contradiction:
+                if action == "capture_payment" and state.get("customer_cancelled"):
+                    return False, "contradiction", {"detail": "Order cancelled by authenticated customer before execution claim"}
+                if action != "capture_payment" and state.get("customer_confirmed_legit"):
+                    return False, "contradiction", {"detail": "Authoritative state shows customer confirmed transaction"}
 
             if enforce_target_identity and expected_target_version:
                 live_ver = state.get("target_version")
@@ -236,15 +260,18 @@ class FirestoreECAStore:
 
             now = time.time()
             if enforce_single_use:
-                transaction.set(
-                    cap_ref,
-                    {"jti": jti, "tx_id": str(tx_id), "consumed_ts": now},
-                )
-            transaction.set(
-                state_ref,
-                {"last_jti": jti, "execution_locked_ts": now},
-                merge=True,
-            )
+                transaction.set(cap_ref, {"jti": jti, "tx_id": str(tx_id), "action": action, "consumed_ts": now})
+            if op_ref and enforce_semantic_budget and mark_execution_claimed:
+                transaction.set(op_ref, {"jti": jti, "tx_id": str(tx_id), "action": action, "consumed_ts": now})
+            if appr_use_ref and enforce_semantic_budget and mark_execution_claimed:
+                transaction.set(appr_use_ref, {"jti": jti, "approval_id": approval_id, "consumed_ts": now})
+
+            state_patch = {"last_jti": jti, "execution_locked_ts": now}
+            if mark_execution_claimed:
+                state_patch["execution_claimed"] = True
+                state_patch["claimed_action"] = action
+                state_patch["claimed_jti"] = jti
+            transaction.set(state_ref, state_patch, merge=True)
             return True, "ok", state
 
         for attempt in range(6):
