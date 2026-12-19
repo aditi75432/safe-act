@@ -38,6 +38,63 @@ DELEGATED_ALLOWED_ACTIONS = {"capture_payment", "void_authorization", "hold_paym
 DELEGATED_MAX_AMOUNT_USD = float(os.getenv("SAFE_ACT_AUTO_MAX_USD", "100.0"))
 DELEGATED_MAX_RISK_SCORE = float(os.getenv("SAFE_ACT_AUTO_MAX_RISK", "0.35"))
 
+EVENT_LEASE_S = float(os.getenv("SAFE_ACT_EVENT_LEASE_S", "120"))
+EVENT_MAX_ATTEMPTS = int(os.getenv("SAFE_ACT_EVENT_MAX_ATTEMPTS", "3"))
+# Exactly ONE event type may start the investigate->capture path. Others are observed only,
+# so one order never triggers 2-3 Gemini calls or a dry-run "effect".
+ACTION_TRIGGER_EVENTS = {"PAYMENT.AUTHORIZATION.CREATED"}
+OBSERVE_ONLY_EVENTS = {"CHECKOUT.ORDER.APPROVED", "ORDER.AUTHORIZED"}
+EXECUTED_STATES = {"CAPTURED", "VOIDED", "HELD", "FROZEN"}
+CANCELLED_STATES = {"CUSTOMER_CANCELLED", "VOIDED"}
+
+
+def _claimable(data: dict[str, Any], now: float) -> bool:
+    """Lease/retry rule: RECEIVED, stale PROCESSING (crashed worker) or retryable ERROR may be claimed."""
+    st = data.get("status")
+    attempts = int(data.get("attempts") or 0)
+    if st == "RECEIVED":
+        return True
+    if st == "PROCESSING":
+        return (now - float(data.get("processing_started_at") or 0.0)) > EVENT_LEASE_S and attempts < EVENT_MAX_ATTEMPTS
+    if st == "ERROR":
+        return attempts < EVENT_MAX_ATTEMPTS
+    return False
+
+
+def _effective_risk(state: dict[str, Any]) -> float:
+    """Fail closed: a missing risk score is treated as maximal risk (-> escalate), never as 'low'."""
+    raw = state.get("ml_risk_score")
+    try:
+        return 1.0 if raw is None else float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _resolve_proposal(
+    agent_http_status: int | None,
+    agent_json: dict[str, Any] | None,
+    *,
+    agent_expected: bool,
+    dry_run: bool,
+) -> tuple[str, bool, str]:
+    """Return (action, injection_flag, source). Any agent failure FAILS CLOSED to hold_payment."""
+    if agent_http_status is None:
+        if dry_run and not agent_expected:
+            return "capture_payment", False, "local_stub"
+        return "hold_payment", False, "agent_not_invoked_fail_closed"
+    if agent_http_status != 200:
+        return "hold_payment", False, f"agent_http_{agent_http_status}_fail_closed"
+    prop = (agent_json or {}).get("proposal") or {}
+    action = str(prop.get("action") or "").strip()
+    if not action:
+        return "hold_payment", False, "agent_no_proposal_fail_closed"
+    return action, bool(prop.get("prompt_injection_detected")), "agent"
+
+
+def _is_stale(event_time: float, last_event_time: float | None) -> bool:
+    """A provider event older than one already applied must not overwrite newer state."""
+    return last_event_time is not None and float(event_time) < float(last_event_time)
+
 
 def _parse_event_ts(raw_time: Any, fallback: float) -> float:
     if raw_time is None:
@@ -254,7 +311,7 @@ def persist_and_publish_event(
 
 
 def _claim_event_for_processing(store: FirestoreECAStore, event_id: str) -> tuple[bool, dict[str, Any] | None]:
-    """Atomically transition an event from RECEIVED -> PROCESSING so Pub/Sub redelivery is idempotent."""
+    """Atomically claim an event with a lease so crashed/errored events are retried, not lost."""
     doc_ref = store._col("events").document(str(event_id))
 
     @firestore.transactional
@@ -263,13 +320,73 @@ def _claim_event_for_processing(store: FirestoreECAStore, event_id: str) -> tupl
         if not snap.exists:
             return False, None
         data = snap.to_dict() or {}
-        if data.get("status") != "RECEIVED":
+        now = time.time()
+        if not _claimable(data, now):
             return False, data
-        transaction.update(doc_ref, {"status": "PROCESSING", "processing_started_at": time.time()})
-        data["status"] = "PROCESSING"
+        attempts = int(data.get("attempts") or 0) + 1
+        transaction.update(doc_ref, {"status": "PROCESSING", "processing_started_at": now, "attempts": attempts})
+        data.update({"status": "PROCESSING", "processing_started_at": now, "attempts": attempts})
         return True, data
 
     return _txn(store.db.transaction())
+
+
+def _try_lock_order_action(store: FirestoreECAStore, oid: str, kind: str, event_id: str) -> bool:
+    """One investigate->execute run per order+kind. Same event may re-enter (retry); other events may not."""
+    ref = store._col("reactor_locks").document(f"{oid}:{kind}")
+    try:
+        ref.create({"order_id": oid, "kind": kind, "event_id": event_id, "ts": time.time()})
+        return True
+    except AlreadyExists:
+        snap = ref.get()
+        return bool(snap.exists and (snap.to_dict() or {}).get("event_id") == event_id)
+
+
+def _ensure_evidence(store, oid, order, state, amt, risk, pp_auth_id, *, fresh: bool) -> list[str]:
+    ev_ids = [x for x in (state.get("latest_ledger_ev_id"), state.get("latest_device_ev_id")) if x]
+    if fresh or len(ev_ids) < 2:
+        now = time.time()
+        ev_l = store.put_evidence(
+            f"ev-l-{oid}-{int(now * 1000)}", oid, "ledger",
+            {"order_id": oid, "paypal_authorization_id": pp_auth_id, "amount_usd": amt, "ml_risk_score": risk},
+            ts=now,
+        )
+        ev_d = store.put_evidence(
+            f"ev-d-{oid}-{int(now * 1000)}", oid, "device_context",
+            {"order_id": oid, **((order or {}).get("device_headers") or {})},
+            ts=now,
+        )
+        ev_ids = [ev_l["evidence_id"], ev_d["evidence_id"]]
+    return ev_ids
+
+
+def _eca_execute(store, pdp, gw, *, oid, action, amt, ev_ids, rationale, approver, pp_auth_id, dry_run) -> dict[str, Any]:
+    """The ONLY path to an external effect: PDP capability -> approval record -> 14-check ECA -> provider verify."""
+    cap = pdp.decide_and_issue(
+        ProposalInput(
+            tx_id=oid, action=action, target_account="CARD_HOLDER", amount_usd=amt,
+            evidence_ids=ev_ids, rationale=rationale, proposed_by="SafeActEventReactor",
+        )
+    )
+    if cap.get("verdict") == "abstain":
+        return {"outcome": "ABSTAIN", "reason": cap.get("reason")}
+    if cap.get("verdict") == "deny" or not cap.get("capability_jwt"):
+        return {"outcome": "PDP_DENIED", "reason": cap.get("reason") or cap.get("detail") or cap.get("verdict")}
+    if cap.get("approval_id"):
+        store.put_approval(cap["approval_id"], oid, action, approver, status="APPROVED")
+    effective_dry = bool(dry_run or not pp_auth_id)
+    exe = gw.authorize_and_execute(
+        capability_jwt=cap["capability_jwt"], requested_tx_id=oid, requested_action=action,
+        requested_amount_usd=amt, dry_run=effective_dry,
+    )
+    if not exe.get("allowed"):
+        return {"outcome": "BLOCKED", "failed_checks": list(exe.get("failed_checks", []))}
+    provider_status, confirmed_at = None, None
+    if not effective_dry:
+        live = gw.actuator.get_authorization(pp_auth_id)
+        provider_status = str(live.get("status") or "")
+        confirmed_at = time.time()  # only a REAL provider read counts as confirmation
+    return {"outcome": "EXECUTED", "dry_run": effective_dry, "provider_status": provider_status, "provider_confirmed_at": confirmed_at}
 
 
 def _resolve_order(store: FirestoreECAStore, order_id: str, resource_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -313,6 +430,7 @@ def _record_live_feed(
     decision_at: float | None,
     provider_confirmed_at: float | None,
     detail: str,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     evt_id = f"evt-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
     d_ms = round((decision_at - received_at) * 1000, 1) if decision_at else 0.0
@@ -335,9 +453,32 @@ def _record_live_feed(
         "event_to_effect_ms": eff_ms,
         "latency_ms": eff_ms,
         "detail": detail,
+        "dry_run": bool(dry_run),
     }
     store._col("live_events").document(evt_id).set(rec)
     return rec
+
+
+def _void_for_verified_cancel(store, pdp, gw, *, oid, order, amt, pp_auth_id, dry_run) -> dict[str, Any]:
+    """Void after a customer cancel, ALWAYS through PDP+ECA (no direct actuator call)."""
+    cur = store.get_tx_state(oid) or {}
+    verified = bool(cur.get("customer_cancelled")) or str(cur.get("status") or "").upper() == "CUSTOMER_CANCELLED" \
+        or str((order or {}).get("status") or "").upper() == "CUSTOMER_CANCELLED"
+    if not verified:
+        return {"outcome": "NOT_VERIFIED", "reason": "cancel event without CUSTOMER_CANCELLED authoritative state"}
+    policy = evaluate_delegated_policy("void_authorization", amt, _effective_risk(cur), "CUSTOMER_CANCELLED", False)
+    if not policy["auto_approve"]:
+        return {"outcome": "POLICY_ESCALATED", "reason": policy["reason"], "policy": policy}
+    if not pp_auth_id:
+        return {"outcome": "NO_PROVIDER_EFFECT", "policy": policy}
+    ev_ids = _ensure_evidence(store, oid, order, cur, amt, _effective_risk(cur), pp_auth_id, fresh=True)
+    res = _eca_execute(
+        store, pdp, gw, oid=oid, action="void_authorization", amt=amt, ev_ids=ev_ids,
+        rationale=f"Reactor: authenticated customer cancel ({policy['rule_id']})",
+        approver=policy["approver"], pp_auth_id=pp_auth_id, dry_run=dry_run,
+    )
+    res["policy"] = policy
+    return res
 
 
 def process_durable_event(
@@ -348,7 +489,7 @@ def process_durable_event(
     *,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Process one deduplicated durable event end-to-end inside Tier-2 Control Plane."""
+    """Process one deduplicated durable event end-to-end inside the Tier-2 control plane."""
     claimed, ev = _claim_event_for_processing(store, event_id)
     if ev is None:
         return {"event_id": event_id, "status": "NOT_FOUND"}
@@ -365,268 +506,236 @@ def process_durable_event(
     oid = str(order["order_id"]) if order else str(ev.get("order_id") or ev.get("resource_id") or "unknown")
     pp_auth_id = str((order or {}).get("paypal_authorization_id") or "")
     pp_order_id = str((order or {}).get("paypal_order_id") or "")
+    orders = MerchantOrderService(store)._orders()
 
     decision_at: float | None = None
     provider_confirmed_at: float | None = None
     final_status = "COMPLETED"
-    agent_decision = ""
-    eca_verdict = ""
-    provider_status = ""
-    detail = ""
+    agent_decision = eca_verdict = provider_status = detail = ""
+    effect_is_dry_run = False
 
     try:
-        # 1. AUTHORIZATION CREATED -> Call Tier-1 Agent over OIDC -> Policy Rule -> ECA -> PayPal + Verify
-        if etype in ("PAYMENT.AUTHORIZATION.CREATED", "ORDER.AUTHORIZED", "CHECKOUT.ORDER.APPROVED"):
+        # Provider-originated events are ordered by event_time; stale ones never overwrite newer state.
+        if order and source == "PayPal Webhook" and _is_stale(event_time, (order or {}).get("last_provider_event_time")):
+            decision_at = time.time()
+            final_status, agent_decision, eca_verdict = "STALE_IGNORED", "Ignored out-of-order provider event", "STALE_EVENT"
+            provider_status = "UNCHANGED"
+            detail = f"{etype} at {event_time:.3f} is older than last applied provider event; state not overwritten."
+
+        # 1. AUTHORIZATION CREATED -> agent -> policy -> PDP/ECA -> provider verify (single trigger per order)
+        elif etype in ACTION_TRIGGER_EVENTS:
             if not order:
-                final_status = "IGNORED_UNKNOWN_ORDER"
-                detail = f"No matching merchant order found for {etype} ({oid})."
+                final_status, detail = "IGNORED_UNKNOWN_ORDER", f"No matching merchant order found for {etype} ({oid})."
+            elif not _try_lock_order_action(store, oid, "authz_investigation", str(event_id)):
+                decision_at = time.time()
+                final_status, agent_decision, eca_verdict = "SUPERSEDED", "Duplicate trigger suppressed", "ORDER_ALREADY_HANDLED"
+                detail = f"Another event already owns the investigation for {oid}; no second agent call or effect."
             else:
                 state = store.get_tx_state(oid) or {}
                 amt = float(order.get("amount_usd") or state.get("amount_usd") or 0.0)
-                risk = float(state.get("ml_risk_score") or 0.15)
-                ev_ids = [x for x in (state.get("latest_ledger_ev_id"), state.get("latest_device_ev_id")) if x]
-                if len(ev_ids) < 2:
-                    now = time.time()
-                    ev_l = store.put_evidence(
-                        f"ev-l-{oid}-{int(now)}", oid, "ledger",
-                        {"order_id": oid, "paypal_authorization_id": pp_auth_id, "amount_usd": amt, "ml_risk_score": risk},
-                        ts=now,
-                    )
-                    ev_d = store.put_evidence(
-                        f"ev-d-{oid}-{int(now)}", oid, "device_context",
-                        {"order_id": oid, **(order.get("device_headers") or {})},
-                        ts=now,
-                    )
-                    ev_ids = [ev_l["evidence_id"], ev_d["evidence_id"]]
-
-                # Call isolated Tier-1 Agent over Cloud Run OIDC with Tier-2 minted role tokens
-                s = get_settings()
-                proposed_action = "capture_payment"
-                inj_flag = False
-                if s.agent_url and os.getenv("SAFE_ACT_ENV", "local").lower() == "gcp":
-                    l_tok = issue_agent_role_token("LedgerAnalyst", oid)
-                    d_tok = issue_agent_role_token("DeviceContextAnalyst", oid)
-                    a_base = s.agent_url.rstrip("/")
-                    c_base = s.control_url.rstrip("/")
-                    try:
-                        r = httpx.post(
-                            f"{a_base}/investigate",
-                            json={
-                                "tx_id": oid,
-                                "mode": "isolated_multi_agent",
-                                "control_url": c_base,
-                                "ledger_token": l_tok,
-                                "device_token": d_tok,
-                            },
-                            headers={"Content-Type": "application/json", **cloud_run_id_headers(a_base)},
-                            timeout=75.0,
-                        )
-                        if r.status_code == 200:
-                            prop = (r.json() or {}).get("proposal") or {}
-                            proposed_action = str(prop.get("action") or "capture_payment")
-                            inj_flag = bool(prop.get("prompt_injection_detected"))
-                    except Exception as exc:
-                        logger.warning(f"Tier-1 agent invoke fallback for {oid}: {exc}")
-
-                # Re-read authoritative state AFTER Gemini finishes (catches mid-investigation cancels!)
-                latest_state = store.get_tx_state(oid) or {}
-                cur_status = str(latest_state.get("status") or order.get("status") or "AUTHORIZED_PENDING_REVIEW")
-                if cur_status == "CUSTOMER_CANCELLED" and not latest_state.get("execution_claimed"):
-                    proposed_action = "void_authorization"
-
-                pcfg = get_delegated_policy_config(store)
-                policy = evaluate_delegated_policy(proposed_action, amt, risk, cur_status, inj_flag, max_amount_usd=pcfg['max_amount_usd'], max_risk_score=pcfg['max_risk_score'])
-                decision_at = time.time()
-                agent_decision = f"{proposed_action} -> {policy['decision']} ({policy['rule_id']})"
-
-                if proposed_action == "void_authorization" and policy["auto_approve"]:
+                risk = _effective_risk(state)
+                if state.get("execution_claimed") or str(state.get("status") or "").upper() in EXECUTED_STATES:
+                    # Retry-safety: a prior attempt already had an external effect -> verify, never re-execute.
+                    decision_at = time.time()
+                    agent_decision, eca_verdict = "Skipped: effect already executed (retry-safe)", "ALREADY_EXECUTED"
                     if pp_auth_id and not dry_run:
-                        gw.actuator.void_authorization(pp_auth_id, f"reactor-void-{oid}")
-                        live_pp = gw.actuator.get_authorization(pp_auth_id)
-                        provider_status = str(live_pp.get("status") or "VOIDED")
-                    else:
-                        provider_status = "VOIDED_DRY_RUN"
-                    provider_confirmed_at = time.time()
-                    eca_verdict = "VOID_EXECUTED_PRE_CLAIM"
-                    detail = "Mid-investigation cancel detected; agent re-planned Capture -> VOID and verified provider state."
+                        provider_status = str(gw.actuator.get_authorization(pp_auth_id).get("status") or "")
+                        provider_confirmed_at = time.time()
+                    detail = "Prior attempt already claimed execution; reconciled against provider instead of re-executing."
                 else:
-                    cap = pdp.decide_and_issue(
-                        ProposalInput(
-                            tx_id=oid,
-                            action=proposed_action,
-                            target_account="CARD_HOLDER",
-                            amount_usd=amt,
-                            evidence_ids=ev_ids,
-                            rationale=f"Autonomous event reactor ({etype}): {policy['reason']}",
-                            proposed_by="SafeActEventReactor",
-                        )
+                    s = get_settings()
+                    gcp = os.getenv("SAFE_ACT_ENV", "local").lower() == "gcp" and bool(s.agent_url)
+                    http_status: int | None = None
+                    agent_json: dict[str, Any] | None = None
+                    if gcp:
+                        try:
+                            a_base, c_base = s.agent_url.rstrip("/"), s.control_url.rstrip("/")
+                            r = httpx.post(
+                                f"{a_base}/investigate",
+                                json={
+                                    "tx_id": oid, "mode": "isolated_multi_agent", "control_url": c_base,
+                                    "ledger_token": issue_agent_role_token("LedgerAnalyst", oid),
+                                    "device_token": issue_agent_role_token("DeviceContextAnalyst", oid),
+                                },
+                                headers={"Content-Type": "application/json", **cloud_run_id_headers(a_base)},
+                                timeout=75.0,
+                            )
+                            http_status = r.status_code
+                            agent_json = r.json() if r.status_code == 200 else None
+                        except Exception as exc:
+                            logger.warning(f"Tier-1 agent invoke failed for {oid}: {exc}")
+                            http_status = 599
+                    proposed_action, inj_flag, prop_src = _resolve_proposal(
+                        http_status, agent_json, agent_expected=gcp, dry_run=dry_run
                     )
-                    if cap.get("verdict") == "deny" or not cap.get("capability_jwt"):
-                        final_status = "DENIED_BY_PDP"
-                        eca_verdict = f"PDP_DENIED ({cap.get('reason') or cap.get('verdict')})"
-                        provider_status = "UNEXECUTED"
-                        detail = f"Tier-2 PDP refused capability issuance: {cap.get('reason') or cap.get('detail')}."
-                    elif not policy["auto_approve"]:
-                        final_status = "ESCALATED"
-                        eca_verdict = f"ESCALATED ({policy['rule_id']})"
-                        provider_status = "AWAITING_HUMAN_APPROVAL"
-                        detail = policy["reason"]
-                    else:
-                        if cap.get("approval_id"):
-                            store.put_approval(cap["approval_id"], oid, proposed_action, policy["approver"], status="APPROVED")
-                        exe = gw.authorize_and_execute(
-                            capability_jwt=cap["capability_jwt"],
-                            requested_tx_id=oid,
-                            requested_action=proposed_action,
-                            requested_amount_usd=amt,
-                            dry_run=dry_run or not bool(pp_auth_id),
-                        )
-                        if exe.get("allowed"):
-                            eca_verdict = "ALLOWED (14/14)"
-                            if pp_auth_id and not dry_run:
-                                live_pp = gw.actuator.get_authorization(pp_auth_id)
-                                provider_status = str(live_pp.get("status") or "CAPTURED")
-                                MerchantOrderService(store)._orders().document(oid).set(
-                                    {"status": provider_status, "paypal_status": provider_status, "autonomous_captured_at": time.time()},
-                                    merge=True,
-                                )
-                            else:
-                                provider_status = "DRY_RUN_ALLOWED"
-                            provider_confirmed_at = time.time()
-                            detail = f"Autonomous {proposed_action} passed all 14 ECA checks and confirmed live PayPal status={provider_status}."
+
+                    # Re-read authoritative state AFTER Gemini finishes (mid-investigation cancel)
+                    latest = store.get_tx_state(oid) or {}
+                    cur_status = str(latest.get("status") or order.get("status") or "AUTHORIZED_PENDING_REVIEW").upper()
+                    cancelled = cur_status in CANCELLED_STATES or bool(latest.get("customer_cancelled"))
+                    if cancelled and not latest.get("execution_claimed"):
+                        v = _void_for_verified_cancel(store, pdp, gw, oid=oid, order=order, amt=amt, pp_auth_id=pp_auth_id, dry_run=dry_run)
+                        decision_at = time.time()
+                        agent_decision = f"Mid-investigation cancel: re-plan {proposed_action} -> void_authorization"
+                        if v["outcome"] == "EXECUTED":
+                            eca_verdict = "VOID_EXECUTED_VIA_ECA"
+                            provider_status = v["provider_status"] or "VOIDED_DRY_RUN"
+                            provider_confirmed_at, effect_is_dry_run = v["provider_confirmed_at"], v["dry_run"]
+                            detail = "Cancel arrived mid-investigation; agent re-planned to VOID and ECA authorized it."
+                        elif v["outcome"] == "NO_PROVIDER_EFFECT":
+                            eca_verdict, provider_status, detail = "NO_PROVIDER_EFFECT_REQUIRED", "CANCELLED_PRE_AUTH", "Cancelled before a provider authorization existed."
                         else:
-                            final_status = "BLOCKED_BY_ECA"
-                            eca_verdict = f"REFUSED ({','.join(exe.get('failed_checks', []))})"
-                            provider_status = "PROTECTED"
-                            detail = f"Execution blocked by ECA invariants: {', '.join(exe.get('failed_checks', []))}."
+                            final_status, eca_verdict = "ESCALATED", f"VOID_{v['outcome']}"
+                            provider_status, detail = "AWAITING_HUMAN_APPROVAL", str(v.get("reason") or v.get("failed_checks") or v["outcome"])
+                    else:
+                        pcfg = get_delegated_policy_config(store)
+                        policy = evaluate_delegated_policy(
+                            proposed_action, amt, risk, cur_status, inj_flag,
+                            max_amount_usd=pcfg["max_amount_usd"], max_risk_score=pcfg["max_risk_score"],
+                        )
+                        decision_at = time.time()
+                        agent_decision = f"{proposed_action} -> {policy['decision']} ({policy['rule_id']}; src={prop_src})"
+                        if not policy["auto_approve"]:
+                            final_status, eca_verdict = "ESCALATED", f"ESCALATED ({policy['rule_id']})"
+                            provider_status, detail = "AWAITING_HUMAN_APPROVAL", policy["reason"]
+                        else:
+                            ev_ids = _ensure_evidence(store, oid, order, latest, amt, risk, pp_auth_id, fresh=False)
+                            res = _eca_execute(
+                                store, pdp, gw, oid=oid, action=proposed_action, amt=amt, ev_ids=ev_ids,
+                                rationale=f"Autonomous event reactor ({etype}): {policy['reason']}",
+                                approver=policy["approver"], pp_auth_id=pp_auth_id, dry_run=dry_run,
+                            )
+                            if res["outcome"] == "EXECUTED":
+                                eca_verdict = "ALLOWED (14/14)"
+                                effect_is_dry_run = res["dry_run"]
+                                provider_status = res["provider_status"] or "DRY_RUN_ALLOWED"
+                                provider_confirmed_at = res["provider_confirmed_at"]  # None for dry runs
+                                if not effect_is_dry_run:
+                                    orders.document(oid).set({"paypal_status": provider_status, "autonomous_action_at": time.time()}, merge=True)
+                                detail = f"Autonomous {proposed_action} passed ECA; provider_status={provider_status} (dry_run={effect_is_dry_run})."
+                            elif res["outcome"] == "BLOCKED":
+                                final_status, eca_verdict = "BLOCKED_BY_ECA", f"REFUSED ({','.join(res['failed_checks'])})"
+                                provider_status, detail = "PROTECTED", f"Execution blocked by ECA invariants: {', '.join(res['failed_checks'])}."
+                            else:
+                                final_status = "ESCALATED" if res["outcome"] == "ABSTAIN" else "DENIED_BY_PDP"
+                                eca_verdict = f"{res['outcome']} ({res.get('reason')})"
+                                provider_status, detail = "UNEXECUTED", f"Tier-2 PDP did not issue a capability: {res.get('reason')}."
 
-        # 2. CUSTOMER CANCEL REQUESTED -> Before Claim: Auto-VOID + Verify | After Claim: Refund Escalation
-        elif etype in ("CUSTOMER.CANCEL_REQUESTED", "CUSTOMER.CANCEL_BEFORE_CLAIM", "CUSTOMER.CANCEL_AFTER_CLAIM"):
-            boundary = str(payload.get("boundary") or "")
-            state = store.get_tx_state(oid) or {}
-            if not boundary:
-                boundary = "AFTER_EXECUTION_CLAIM" if state.get("execution_claimed") else "BEFORE_EXECUTION_CLAIM"
+        # Observe-only: never starts an investigation or an effect
+        elif etype in OBSERVE_ONLY_EVENTS:
             decision_at = time.time()
+            final_status, agent_decision, eca_verdict, provider_status = "RECORDED", f"Observed {etype}", "OBSERVE_ONLY", "OBSERVED"
+            detail = "Recorded; investigation is triggered once, by PAYMENT.AUTHORIZATION.CREATED."
 
+        # 2. CUSTOMER CANCEL
+        elif etype in ("CUSTOMER.CANCEL_REQUESTED", "CUSTOMER.CANCEL_BEFORE_CLAIM", "CUSTOMER.CANCEL_AFTER_CLAIM"):
+            state = store.get_tx_state(oid) or {}
+            boundary = str(payload.get("boundary") or "") or ("AFTER_EXECUTION_CLAIM" if state.get("execution_claimed") else "BEFORE_EXECUTION_CLAIM")
+            amt = float((order or {}).get("amount_usd") or state.get("amount_usd") or 0.0)
             if boundary == "BEFORE_EXECUTION_CLAIM":
-                policy = evaluate_delegated_policy("void_authorization", 0.0, 0.0, "CUSTOMER_CANCELLED", False)
-                agent_decision = f"Re-plan Capture -> VOID ({policy['rule_id']})"
-                eca_verdict = "STALE_CAPTURE_BLOCKED"
-                if pp_auth_id and not dry_run:
-                    gw.actuator.void_authorization(pp_auth_id, f"auto-void-{oid}")
-                    live_pp = gw.actuator.get_authorization(pp_auth_id)
-                    provider_status = str(live_pp.get("status") or "VOIDED")
-                    MerchantOrderService(store)._orders().document(oid).set(
-                        {"paypal_status": provider_status, "autonomous_void_verified_at": time.time()},
-                        merge=True,
-                    )
-                    detail = f"Cancel won BEFORE_EXECUTION_CLAIM; autonomously voided PayPal authorization and verified live status={provider_status}."
+                v = _void_for_verified_cancel(store, pdp, gw, oid=oid, order=order, amt=amt, pp_auth_id=pp_auth_id, dry_run=dry_run)
+                decision_at = time.time()
+                agent_decision = "Re-plan capture -> void_authorization (policy:pre_claim_cancel_void)"
+                if v["outcome"] == "EXECUTED":
+                    eca_verdict, provider_status = "VOID_EXECUTED_VIA_ECA", v["provider_status"] or "VOIDED_DRY_RUN"
+                    provider_confirmed_at, effect_is_dry_run = v["provider_confirmed_at"], v["dry_run"]
+                    if not effect_is_dry_run:
+                        orders.document(oid).set({"paypal_status": provider_status, "autonomous_void_verified_at": time.time()}, merge=True)
+                    detail = f"Cancel won BEFORE_EXECUTION_CLAIM; void passed ECA and live status={provider_status}."
+                    store.append_audit("reactor_autonomous_void", oid, provider_status, {"event_id": event_id, "paypal_authorization_id": pp_auth_id})
+                elif v["outcome"] == "NO_PROVIDER_EFFECT":
+                    eca_verdict, provider_status = "NO_PROVIDER_EFFECT_REQUIRED", "CANCELLED_PRE_AUTH"
+                    detail = "Cancelled before PayPal authorization existed ($0 held, $0 charged)."
                 else:
-                    provider_status = "CANCELLED_PRE_AUTH"
-                    detail = "Cancel won BEFORE_EXECUTION_CLAIM; order cancelled before PayPal authorization ($0 held, $0 charged)."
-                provider_confirmed_at = time.time()
-                store.append_audit("reactor_autonomous_void", oid, provider_status, {"event_id": event_id, "paypal_authorization_id": pp_auth_id})
+                    final_status, eca_verdict = "ESCALATED", f"VOID_{v['outcome']}"
+                    provider_status, detail = "AWAITING_HUMAN_APPROVAL", str(v.get("reason") or v.get("failed_checks") or v["outcome"])
             else:
-                final_status = "ESCALATED"
-                agent_decision = "Flagged Refund Escalation (Post-Claim)"
-                eca_verdict = "AFTER_EXECUTION_CLAIM"
+                decision_at = time.time()
+                final_status, agent_decision, eca_verdict = "ESCALATED", "Flagged refund escalation (post-claim)", "AFTER_EXECUTION_CLAIM"
                 provider_status = "REFUND_ESCALATED"
-                detail = "Cancellation arrived after atomic execution claim; flagged refund_required=True and escalated for refund review."
+                detail = "Cancel arrived after atomic execution claim; refund_required flagged (refund action not yet automated)."
                 if order:
-                    MerchantOrderService(store)._orders().document(oid).set(
-                        {"refund_required": True, "refund_status": "REFUND_ESCALATED", "updated_ts": time.time()},
-                        merge=True,
-                    )
+                    orders.document(oid).set({"refund_required": True, "refund_status": "REFUND_ESCALATED", "updated_ts": time.time()}, merge=True)
 
-        # 3. PAYMENT.CAPTURE.COMPLETED -> Close Case & Record Pending-Label Learning Event (NOT a Fraud Label)
+        # 3. CAPTURE COMPLETED: provider is authoritative, even against a customer cancel
         elif etype == "PAYMENT.CAPTURE.COMPLETED":
             decision_at = time.time()
             provider_confirmed_at = decision_at
-            agent_decision = "Closed Case + Recorded Pending Label"
-            eca_verdict = "CONFIRMED_SETTLED"
             provider_status = "COMPLETED"
-            detail = "Capture completed on PayPal; closed order and logged non-fraud pending outcome for delayed verification."
-            if order:
-                MerchantOrderService(store)._orders().document(oid).set(
-                    {"status": "COMPLETED", "paypal_status": "COMPLETED", "completed_at": provider_confirmed_at},
-                    merge=True,
-                )
+            was_cancelled = str((order or {}).get("status") or "").upper() in CANCELLED_STATES or bool((store.get_tx_state(oid) or {}).get("customer_cancelled"))
+            if was_cancelled:
+                final_status, agent_decision, eca_verdict = "ESCALATED", "State conflict: capture completed on a cancelled order", "PROVIDER_CAPTURE_AFTER_CANCEL"
+                detail = "Provider reports capture COMPLETED although the customer cancelled; provider is authoritative -> refund_required."
+                if order:
+                    orders.document(oid).set({"status": "COMPLETED_AFTER_CANCEL", "paypal_status": "COMPLETED", "refund_required": True, "last_provider_event_time": event_time}, merge=True)
+            else:
+                agent_decision, eca_verdict = "Closed case + recorded pending label", "CONFIRMED_SETTLED"
+                detail = "Capture completed on PayPal; case closed; outcome logged as PENDING (not a fraud label)."
+                if order:
+                    orders.document(oid).set({"status": "COMPLETED", "paypal_status": "COMPLETED", "completed_at": provider_confirmed_at, "last_provider_event_time": event_time}, merge=True)
             store._col("learning_pending_outcomes").document(str(event_id)).set({
-                "event_id": str(event_id),
-                "order_id": oid,
-                "amount_usd": float((order or {}).get("amount_usd") or 0.0),
-                "label_status": "PENDING_DELAYED_VERIFICATION",
-                "used_for_training": False,
-                "recorded_at": provider_confirmed_at,
+                "event_id": str(event_id), "order_id": oid, "amount_usd": float((order or {}).get("amount_usd") or 0.0),
+                "label_status": "PENDING_DELAYED_VERIFICATION", "used_for_training": False, "recorded_at": provider_confirmed_at,
             })
 
-        # 4. OUTBOX UNKNOWN / PROVIDER TIMEOUT -> Reconcile Against Live Provider
+        # 4. OUTBOX UNKNOWN / PROVIDER TIMEOUT -> reconcile against provider (no blind retry)
         elif etype in ("OUTBOX.UNKNOWN", "PROVIDER.TIMEOUT"):
             decision_at = time.time()
             rec = MerchantOrderService(store).reconcile_order(oid, gw.actuator)
             provider_confirmed_at = time.time()
-            agent_decision = "Reconciled Unknown Outbox State"
-            eca_verdict = "RECONCILED_ZERO_DUP"
+            agent_decision, eca_verdict = "Reconciled unknown outbox state", "RECONCILED_NO_BLIND_RETRY"
             provider_status = str(rec.get("live_paypal_status") or rec.get("status") or "RECONCILED")
-            detail = f"Queried live PayPal Payments v2 after ambiguous outcome; reconciled status={provider_status} with zero blind retry."
+            detail = f"Queried live PayPal after ambiguous outcome; reconciled status={provider_status}."
 
         else:
             decision_at = time.time()
-            final_status = "RECORDED"
-            agent_decision = f"Observed {etype}"
-            eca_verdict = "AUDIT_LOGGED"
-            provider_status = "OBSERVED"
+            final_status, agent_decision, eca_verdict, provider_status = "RECORDED", f"Observed {etype}", "AUDIT_LOGGED", "OBSERVED"
             detail = f"Verified and deduplicated event {etype}."
 
+        if order and source == "PayPal Webhook" and final_status != "STALE_IGNORED":
+            orders.document(oid).set({"last_provider_event_time": max(event_time, float((order or {}).get("last_provider_event_time") or 0.0))}, merge=True)
+
         doc_ref.set({
-            "status": final_status,
-            "decision_at": decision_at,
-            "provider_confirmed_at": provider_confirmed_at,
-            "agent_decision": agent_decision,
-            "eca_verdict": eca_verdict,
-            "provider_status": provider_status,
-            "detail": detail,
+            "status": final_status, "decision_at": decision_at, "provider_confirmed_at": provider_confirmed_at,
+            "agent_decision": agent_decision, "eca_verdict": eca_verdict, "provider_status": provider_status,
+            "detail": detail, "dry_run": effect_is_dry_run, "error": None,
         }, merge=True)
 
         live_row = _record_live_feed(
-            store,
-            source=source,
-            event_type=etype,
-            order_id=oid,
-            paypal_id=pp_auth_id or pp_order_id,
-            agent_decision=agent_decision,
-            eca_verdict=eca_verdict,
-            provider_status=provider_status,
-            event_time=event_time,
-            received_at=received_at,
-            decision_at=decision_at,
-            provider_confirmed_at=provider_confirmed_at,
-            detail=detail,
+            store, source=source, event_type=etype, order_id=oid, paypal_id=pp_auth_id or pp_order_id,
+            agent_decision=agent_decision, eca_verdict=eca_verdict, provider_status=provider_status,
+            event_time=event_time, received_at=received_at, decision_at=decision_at,
+            provider_confirmed_at=provider_confirmed_at, detail=detail, dry_run=effect_is_dry_run,
         )
         return {
-            "event_id": event_id,
-            "status": final_status,
-            "order_id": oid,
-            "agent_decision": agent_decision,
-            "eca_verdict": eca_verdict,
-            "provider_status": provider_status,
-            "event_time": event_time,
-            "received_at": received_at,
-            "decision_at": decision_at,
-            "provider_confirmed_at": provider_confirmed_at,
-            "event_to_decision_ms": live_row["event_to_decision_ms"],
-            "event_to_effect_ms": live_row["event_to_effect_ms"],
+            "event_id": event_id, "status": final_status, "order_id": oid, "agent_decision": agent_decision,
+            "eca_verdict": eca_verdict, "provider_status": provider_status, "event_time": event_time,
+            "received_at": received_at, "decision_at": decision_at, "provider_confirmed_at": provider_confirmed_at,
+            "event_to_decision_ms": live_row["event_to_decision_ms"], "event_to_effect_ms": live_row["event_to_effect_ms"],
         }
     except Exception as exc:
+        attempts = int(ev.get("attempts") or 1)
+        if attempts >= EVENT_MAX_ATTEMPTS:
+            doc_ref.set({"status": "DEAD_LETTER", "error": f"{type(exc).__name__}: {exc}"}, merge=True)
+            logger.error(f"Event {event_id} dead-lettered after {attempts} attempts: {exc}")
+            return {"event_id": event_id, "status": "DEAD_LETTER", "error": f"{type(exc).__name__}: {exc}"}
         doc_ref.set({"status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}, merge=True)
-        logger.error(f"Durable event reactor error for {event_id}: {exc}")
+        logger.error(f"Event {event_id} failed (attempt {attempts}); Pub/Sub will redeliver: {exc}")
         raise
 
 
 def sweep_pending_events(store: FirestoreECAStore, pdp: FinancialPDP, gw: FinancialGateway, limit: int = 10) -> dict[str, Any]:
-    """Safety-net sweeper for any events stuck in RECEIVED state."""
-    snaps = store._col("events").where("status", "==", "RECEIVED").limit(limit).stream()
+    """Safety net: RECEIVED, lease-expired PROCESSING and retryable ERROR events."""
+    now = time.time()
+    snaps = store._col("events").where("status", "in", ["RECEIVED", "PROCESSING", "ERROR"]).limit(limit * 5).stream()
     processed = []
     for snap in snaps:
-        processed.append(process_durable_event(store, pdp, gw, snap.id))
+        if len(processed) >= limit:
+            break
+        if not _claimable(snap.to_dict() or {}, now):
+            continue
+        try:
+            processed.append(process_durable_event(store, pdp, gw, snap.id))
+        except Exception as exc:
+            processed.append({"event_id": snap.id, "status": "ERROR", "error": f"{type(exc).__name__}: {exc}"})
     return {"swept": len(processed), "results": processed}
