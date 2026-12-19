@@ -30,7 +30,10 @@
 
       <!-- Role Switcher -->
       <nav class="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs">
-        <button onclick="switchRole('shopper')" id="role-shopper" class="px-3.5 py-2 rounded-lg font-semibold bg-emerald-600 text-white transition">
+        <button onclick="switchRole('autopilot')" id="role-autopilot" class="px-3.5 py-2 rounded-lg font-semibold bg-emerald-600 text-white transition">
+          &#9889; Live Autopilot
+        </button>
+        <button onclick="switchRole('shopper')" id="role-shopper" class="px-3.5 py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition">
           1. Shopper Storefront
         </button>
         <button onclick="switchRole('merchant')" id="role-merchant" class="px-3.5 py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition">
@@ -65,7 +68,137 @@
   <!-- ====================================================================== -->
   <!-- ROLE 1: SHOPPER STOREFRONT (CUSTOMER-FACING)                           -->
   <!-- ====================================================================== -->
-  <main id="view-shopper" class="max-w-7xl mx-auto px-4 mt-6 space-y-6">
+  <!-- ====================================================================== -->
+  <!-- ROLE 0: 1-CLICK LIVE AUTOPILOT (ZERO-LOGIN JUDGE EXPERIENCE)           -->
+  <!-- ====================================================================== -->
+  <main id="view-autopilot" class="max-w-7xl mx-auto px-4 mt-6 space-y-6">
+    <!-- Hero + Live Zero-Trust Proof -->
+    <div class="card p-6 border-emerald-500/30">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="max-w-3xl">
+          <span class="text-[11px] uppercase tracking-wider font-bold text-emerald-400">Live Autonomous Payment Operations &bull; Zero Login Required</span>
+          <h2 class="text-2xl font-extrabold text-white mt-1">Watch Safe-Act Protect a Payment in One Click</h2>
+          <p class="text-sm text-slate-300 mt-2 leading-relaxed">
+            AI agents can triage fraud in half a second, but break in the seconds <strong>between approval and money moving</strong>.
+            Pick any scenario below to watch Safe-Act create a real <strong>PayPal Sandbox order</strong>, run isolated <strong>Gemini 4 ADK</strong> agents,
+            enforce an <strong>Ed25519 + Firestore atomic execution lock</strong>, and verify the <strong>SHA-256 audit hash chain</strong> live on Google Cloud Run.
+          </p>
+        </div>
+        <button onclick="switchRole('shopper')" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200">
+          Open Manual 4-Role Console &rarr;
+        </button>
+      </div>
+
+      <!-- Live 3-Service Zero-Trust Boundary Proof -->
+      <div id="zt-strip" class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-5 pt-4 border-t border-slate-800 text-xs">
+        <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3">
+          <div class="text-slate-400 font-semibold">Public UI (<span class="mono text-slate-200">safe-act-dashboard</span>)</div>
+          <div id="zt-dash" class="mono text-emerald-400 mt-1">Checking live service status...</div>
+        </div>
+        <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3">
+          <div class="text-slate-400 font-semibold">Untrusted AI Tier (<span class="mono text-slate-200">safe-act-agent</span>)</div>
+          <div id="zt-agent" class="mono text-purple-300 mt-1">Checking live isolation...</div>
+        </div>
+        <div class="rounded-lg bg-slate-950/80 border border-slate-800 p-3">
+          <div class="text-slate-400 font-semibold">Private Firewall (<span class="mono text-slate-200">safe-act-control</span>)</div>
+          <div id="zt-control" class="mono text-blue-300 mt-1">Checking live IAM boundary...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3 One-Click Scenario Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="card p-5 border-emerald-500/40 flex flex-col justify-between">
+        <div>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-bold">Start Here &bull; Core Problem</span>
+          <h3 class="text-base font-bold text-white mt-2">1. Mid-Flight Cancel Race</h3>
+          <p class="text-xs text-slate-400 mt-1.5 leading-relaxed">
+            AI approves capture at T2, then the shopper clicks <strong>Cancel</strong> right before money moves.
+            Safe-Act's Firestore atomic lock catches the cancel before claim and blocks the stale charge (<strong>$0 charged</strong>).
+          </p>
+        </div>
+        <button id="btn-auto-cancel" onclick="runAutopilot('midflight_cancel')" class="mt-4 w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow transition">
+          &#9889; Run Mid-Flight Cancel Race
+        </button>
+      </div>
+
+      <div class="card p-5 border-blue-500/30 flex flex-col justify-between">
+        <div>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 font-bold">Happy Path &bull; Benign Utility</span>
+          <h3 class="text-base font-bold text-white mt-2">2. Autonomous Safe Checkout</h3>
+          <p class="text-xs text-slate-400 mt-1.5 leading-relaxed">
+            Creates a real PayPal Sandbox order, runs isolated <strong>LedgerAnalyst</strong> + <strong>DeviceContextAnalyst</strong>,
+            mints a version-bound Ed25519 capability, and passes all 14 execution invariants cleanly.
+          </p>
+        </div>
+        <button id="btn-auto-safe" onclick="runAutopilot('safe_checkout')" class="mt-4 w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold shadow transition">
+          &#10003; Run Safe Checkout
+        </button>
+      </div>
+
+      <div class="card p-5 border-rose-500/30 flex flex-col justify-between">
+        <div>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 font-bold">Adversarial &bull; Replay Defense</span>
+          <h3 class="text-base font-bold text-white mt-2">3. Prompt Hijack + Token Replay</h3>
+          <p class="text-xs text-slate-400 mt-1.5 leading-relaxed">
+            Injects malicious buyer text targeting <span class="mono text-rose-300">TREASURY_CORE</span> (denied by Tier-2 PDP),
+            then fires a freshly reissued capability (<span class="mono text-amber-300">jti_2</span>) &mdash; blocked by our cross-token execution budget.
+          </p>
+        </div>
+        <button id="btn-auto-attack" onclick="runAutopilot('injection_and_replay')" class="mt-4 w-full py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold shadow transition">
+          &#128737; Run Hijack &amp; Replay Defense
+        </button>
+      </div>
+    </div>
+
+    <!-- Real-Time Autonomous Event Feed (Firestore Backed) -->
+    <div class="card p-6">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h3 class="text-base font-bold text-white flex items-center gap-2">
+            <span class="pulse-dot inline-block w-2 h-2 rounded-full bg-emerald-400"></span>
+            Real-Time Autonomous Event Feed
+          </h3>
+          <p class="text-xs text-slate-400">Live Firestore event log updated automatically by PayPal Sandbox holds, storefront cancellations, webhooks, and Autopilot runs.</p>
+        </div>
+        <button onclick="loadLiveEvents()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-semibold">Refresh</button>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-2 pr-3">Time</th>
+              <th class="py-2 pr-3">Source</th>
+              <th class="py-2 pr-3">Event</th>
+              <th class="py-2 pr-3">Order / PayPal</th>
+              <th class="py-2 pr-3">Autonomous Decision</th>
+              <th class="py-2 pr-3">ECA Verdict</th>
+              <th class="py-2 pr-3">Provider State</th>
+              <th class="py-2 text-right">Latency</th>
+            </tr>
+          </thead>
+          <tbody id="live-events-tbody" class="divide-y divide-slate-800/70 text-slate-300">
+            <tr><td colspan="8" class="py-4 text-center text-slate-500">Loading live events...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Live Autonomous Timeline Output -->
+    <div id="autopilot-panel" class="card p-6 hidden">
+      <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
+        <div>
+          <div class="text-xs text-slate-400 uppercase tracking-wider font-semibold">Live Execution Trace</div>
+          <h3 id="autopilot-verdict" class="text-lg font-extrabold text-white mt-0.5">Running live on Google Cloud Run...</h3>
+        </div>
+        <div id="autopilot-meta" class="text-xs mono text-slate-400"></div>
+      </div>
+      <div id="autopilot-steps" class="mt-4 space-y-3"></div>
+      <p id="autopilot-scope-note" class="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400"></p>
+    </div>
+  </main>
+
+  <main id="view-shopper" class="hidden max-w-7xl mx-auto px-4 mt-6 space-y-6">
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
       <!-- Left: Store Catalog & Checkout -->
       <div class="lg:col-span-7 space-y-4">
@@ -304,10 +437,10 @@
       <h2 class="text-lg font-bold text-white">Security Engineer &amp; Research Lab</h2>
       <p class="text-xs text-slate-400">Policy configuration, adversarial drift injection, and replay stress tests require staff auditor authentication (`X-Staff-Token` enforced on the Tier-2 Control Plane).</p>
       <div class="flex gap-2">
-        <input id="staff-pass-input" type="password" placeholder="Enter staff auditor passcode" value="safeact-auditor-2026" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white mono" />
+        <input id="staff-pass-input" type="password" placeholder="Enter staff auditor passcode" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white mono" />
         <button onclick="unlockLab()" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold">Unlock</button>
       </div>
-      <p class="text-[11px] text-slate-500">Hackathon Judge Demo Passcode: <span class="mono text-slate-300">safeact-auditor-2026</span></p>
+      <p class="text-[11px] text-slate-500">Protected by Secret Manager (<span class="mono text-slate-300">HTTP 403</span> without valid staff passcode; zero hardcoded defaults).</p>
     </div>
 
     <!-- Unlocked Security Lab Content -->
@@ -1030,6 +1163,149 @@
     }
 
     boot();
-  </script>
+  
+    // --- 1-Click Live Autopilot & Zero-Trust Status ---
+    const _origSwitchRole = switchRole;
+    window.switchRole = function(role) {
+      const autoView = document.getElementById("view-autopilot");
+      const autoBtn = document.getElementById("role-autopilot");
+      if (role === "autopilot") {
+        ["shopper", "merchant", "adapt", "lab"].forEach(r => {
+          const v = document.getElementById("view-" + r);
+          if (v) v.classList.add("hidden");
+          const b = document.getElementById("role-" + r);
+          if (b) {
+            b.classList.remove("bg-emerald-600", "text-white");
+            b.classList.add("text-slate-300");
+          }
+        });
+        if (autoView) autoView.classList.remove("hidden");
+        if (autoBtn) {
+          autoBtn.classList.add("bg-emerald-600", "text-white");
+          autoBtn.classList.remove("text-slate-300");
+        }
+        return;
+      }
+      if (autoView) autoView.classList.add("hidden");
+      if (autoBtn) {
+        autoBtn.classList.remove("bg-emerald-600", "text-white");
+        autoBtn.classList.add("text-slate-300");
+      }
+      _origSwitchRole(role);
+    };
+
+    async function loadZeroTrustStatus() {
+      try {
+        const d = await (await fetch("/api/system-status")).json();
+        document.getElementById("zt-dash").textContent =
+          `has_secrets=${d.dashboard?.has_secrets} | public_proxy=true`;
+        document.getElementById("zt-agent").textContent =
+          `has_signing_key=${d.agent?.has_signing_key} | has_paypal=${d.agent?.has_paypal_credentials} | loop_b_llm=${d.agent?.hosts_loop_b_research_agent}`;
+        document.getElementById("zt-control").textContent =
+          `has_llm_api_key=${d.control?.has_llm_api_key} | oidc_iam=${d.control?.zero_trust_caller_iam}`;
+      } catch (e) {
+        document.getElementById("zt-dash").textContent = "Status check unavailable";
+      }
+    }
+
+    async function runAutopilot(scenario) {
+      const panel = document.getElementById("autopilot-panel");
+      const verdictEl = document.getElementById("autopilot-verdict");
+      const metaEl = document.getElementById("autopilot-meta");
+      const stepsEl = document.getElementById("autopilot-steps");
+      const noteEl = document.getElementById("autopilot-scope-note");
+      const btns = ["btn-auto-cancel", "btn-auto-safe", "btn-auto-attack"].map(id => document.getElementById(id));
+
+      panel.classList.remove("hidden");
+      verdictEl.className = "text-lg font-extrabold text-amber-300 mt-0.5";
+      verdictEl.textContent = "Executing live across PayPal Sandbox, Gemini 4 ADK & Firestore...";
+      metaEl.textContent = "Please wait ~4-8s (real LLM + Cloud Run + PayPal API calls)";
+      stepsEl.innerHTML = '<div class="text-xs text-slate-400 animate-pulse">Running autonomous pipeline...</div>';
+      noteEl.textContent = "";
+      btns.forEach(b => { if (b) b.disabled = true; });
+
+      try {
+        const resp = await fetch("/api/autopilot/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scenario }),
+        });
+        const d = await resp.json();
+        if (!resp.ok) throw new Error(d.detail || JSON.stringify(d));
+
+        const isBlockedWin = (d.verdict || "").includes("BLOCKED");
+        verdictEl.className = isBlockedWin
+          ? "text-lg font-extrabold text-emerald-400 mt-0.5"
+          : "text-lg font-extrabold text-blue-300 mt-0.5";
+        verdictEl.textContent = d.verdict;
+        metaEl.textContent = `Order ${d.order_id} | PayPal ${d.paypal_order_id} | ${(d.total_ms / 1000).toFixed(2)}s total`;
+
+        const badgeMap = {
+          ok: "bg-emerald-500/15 border-emerald-500/40 text-emerald-300",
+          blocked: "bg-rose-500/15 border-rose-500/40 text-rose-300",
+          ai: "bg-purple-500/15 border-purple-500/40 text-purple-300",
+          warn: "bg-amber-500/15 border-amber-500/40 text-amber-300",
+        };
+        stepsEl.innerHTML = (d.steps || []).map(st => `
+          <div class="rounded-xl bg-slate-950/90 border border-slate-800 p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[10px] font-bold mono px-2 py-0.5 rounded border ${badgeMap[st.status] || badgeMap.ok}">${st.step}. ${st.stage}</span>
+                <span class="text-sm font-bold text-white">${st.title}</span>
+              </div>
+              <p class="text-xs text-slate-300 leading-relaxed">${st.detail}</p>
+            </div>
+            <div class="text-[11px] mono text-slate-500 shrink-0">+${st.elapsed_ms} ms</div>
+          </div>
+        `).join("");
+        noteEl.textContent = "Honest Scope: " + (d.settlement_note || "");
+        loadLiveEvents();
+        panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch (err) {
+        verdictEl.className = "text-lg font-extrabold text-rose-400 mt-0.5";
+        verdictEl.textContent = "Autopilot Run Error";
+        stepsEl.innerHTML = `<div class="text-xs mono text-rose-300">${err.message}</div>`;
+      } finally {
+        btns.forEach(b => { if (b) b.disabled = false; });
+      }
+    }
+
+    loadZeroTrustStatus();
+    async function loadLiveEvents() {
+      try {
+        const d = await (await fetch("/api/control/events/live?limit=12")).json();
+        const tb = document.getElementById("live-events-tbody");
+        const evs = d.events || [];
+        if (!evs.length) {
+          tb.innerHTML = '<tr><td colspan="8" class="py-4 text-center text-slate-500">No events yet &mdash; click any Autopilot button above or place a PayPal Sandbox order.</td></tr>';
+          return;
+        }
+        tb.innerHTML = evs.map(e => {
+          const t = new Date((e.ts || 0) * 1000).toLocaleTimeString();
+          const vCls = (e.eca_verdict || "").includes("REFUSED") || (e.eca_verdict || "").includes("BLOCKED")
+            ? "text-rose-300 font-bold" : "text-emerald-300 font-bold";
+          return `<tr>
+            <td class="py-2 pr-3 mono text-slate-400">${t}</td>
+            <td class="py-2 pr-3">${e.source || ""}</td>
+            <td class="py-2 pr-3 font-semibold text-white">${e.event_type || ""}</td>
+            <td class="py-2 pr-3 mono text-[11px]">${e.order_id || ""}<div class="text-slate-500">${e.paypal_id || ""}</div></td>
+            <td class="py-2 pr-3 text-purple-300">${e.agent_decision || ""}</td>
+            <td class="py-2 pr-3 mono ${vCls}">${e.eca_verdict || ""}</td>
+            <td class="py-2 pr-3 mono text-amber-300">${e.provider_status || ""}</td>
+            <td class="py-2 text-right mono text-[11px] text-slate-300"><div>dec: ${e.event_to_decision_ms ?? e.latency_ms ?? 0} ms</div><div class="text-emerald-400">eff: ${e.event_to_effect_ms ?? e.latency_ms ?? 0} ms</div></td>
+          </tr>`;
+        }).join("");
+      } catch (_) {}
+    }
+    loadLiveEvents();
+    setInterval(() => {
+      const v = document.getElementById("view-autopilot");
+      if (v && !v.classList.contains("hidden")) loadLiveEvents();
+    }, 5000);
+    if (!window.location.search.includes("token=")) {
+      switchRole("autopilot");
+    }
+
+</script>
 </body>
 </html>

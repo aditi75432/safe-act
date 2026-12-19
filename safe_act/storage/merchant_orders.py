@@ -32,9 +32,16 @@ from safe_act.storage.firestore_store import FirestoreECAStore
 logger = get_logger("safe_act.storage.merchant_orders")
 
 
+_EPHEMERAL_DEV_CUST_KEY = os.urandom(32).hex()
+
+
 def _session_secret() -> bytes:
-    raw = os.getenv("PAYPAL_CLIENT_SECRET") or os.getenv("SAFE_ACT_ADMIN_TOKEN") or "safe-act-session-key"
-    return hashlib.sha256(f"safeact-cust-hmac:{raw}".encode("utf-8")).digest()
+    raw = os.getenv("SAFE_ACT_CUSTOMER_HMAC_KEY", "").strip()
+    if not raw:
+        if os.getenv("SAFE_ACT_ENV", "local").strip().lower() == "gcp":
+            raise RuntimeError("SAFE_ACT_CUSTOMER_HMAC_KEY must be mounted from Secret Manager in GCP")
+        raw = _EPHEMERAL_DEV_CUST_KEY
+    return hashlib.sha256(f"safeact-cust-hmac-v2:{raw}".encode("utf-8")).digest()
 
 
 def issue_customer_token(order_id: str, customer_email: str) -> str:

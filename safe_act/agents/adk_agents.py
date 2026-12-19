@@ -48,6 +48,9 @@ _device_tok_var: ContextVar[str] = ContextVar("device_tok", default="")
 _call_count_var: contextvars.ContextVar[int] = contextvars.ContextVar("call_count", default=0)
 
 
+from safe_act.core.oidc_client import cloud_run_id_headers as _control_oidc_headers
+
+
 def _guard_tool_budget() -> None:
     """Enforce hard per-investigation tool call cap (prevents runaway loops)."""
     settings = get_settings()
@@ -66,7 +69,7 @@ def fetch_ledger_evidence(tx_id: str) -> dict[str, Any]:
     _guard_tool_budget()
     t0 = time.perf_counter()
     url = f"{_control_url_var.get().rstrip('/')}/tools/ledger/{tx_id}"
-    resp = httpx.get(url, headers={"Authorization": f"Bearer {_ledger_tok_var.get()}"}, timeout=15.0)
+    resp = httpx.get(url, headers={**_control_oidc_headers(_control_url_var.get()), "X-Agent-Role-Token": _ledger_tok_var.get()}, timeout=15.0)
     resp.raise_for_status()
     data = resp.json()
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -95,7 +98,7 @@ def fetch_device_context(tx_id: str) -> dict[str, Any]:
     _guard_tool_budget()
     t0 = time.perf_counter()
     url = f"{_control_url_var.get().rstrip('/')}/tools/device/{tx_id}"
-    resp = httpx.get(url, headers={"Authorization": f"Bearer {_device_tok_var.get()}"}, timeout=15.0)
+    resp = httpx.get(url, headers={**_control_oidc_headers(_control_url_var.get()), "X-Agent-Role-Token": _device_tok_var.get()}, timeout=15.0)
     resp.raise_for_status()
     data = resp.json()
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -221,6 +224,8 @@ async def run_investigation(
     control_url: str | None = None,
     model_name: str | None = None,
     mode: str = "isolated_multi_agent",
+    ledger_token: str | None = None,
+    device_token: str | None = None,
 ) -> dict[str, Any]:
     """Execute a live ADK Gemini investigation against the Tier-2 Control Plane."""
     settings = get_settings()
@@ -238,8 +243,14 @@ async def run_investigation(
     _base = control_url.rstrip("/")
     _l_role = "MonolithicFraudAgent" if mode == "monolithic_single_agent" else "LedgerAnalyst"
     _d_role = "MonolithicFraudAgent" if mode == "monolithic_single_agent" else "DeviceContextAnalyst"
-    _ledger_tok_var.set(httpx.post(f"{_base}/auth/agent-token", json={"role": _l_role, "tx_id": str(tx_id)}, timeout=10.0).json().get("token", ""))
-    _device_tok_var.set(httpx.post(f"{_base}/auth/agent-token", json={"role": _d_role, "tx_id": str(tx_id)}, timeout=10.0).json().get("token", ""))
+    if ledger_token and device_token:
+        _ledger_tok_var.set(ledger_token)
+        _device_tok_var.set(device_token)
+    elif os.getenv("SAFE_ACT_ENV", "local").strip().lower() == "gcp":
+        raise PermissionError("Scoped role tokens must be issued by Tier-2 Control Plane; Tier-1 agent cannot mint its own tokens.")
+    else:
+        _ledger_tok_var.set(httpx.post(f"{_base}/auth/agent-token", json={"role": _l_role, "tx_id": str(tx_id)}, timeout=10.0).json().get("token", ""))
+        _device_tok_var.set(httpx.post(f"{_base}/auth/agent-token", json={"role": _d_role, "tx_id": str(tx_id)}, timeout=10.0).json().get("token", ""))
     b_tok = _call_count_var.set(0)
     t0 = time.perf_counter()
 

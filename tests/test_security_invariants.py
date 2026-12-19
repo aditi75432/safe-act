@@ -46,13 +46,26 @@ def _seed_tx(store: FirestoreECAStore, amt: float = 50.0, risk: float = 0.65):
     return tx_id, ev_l, ev_d, ev_r
 
 
-def test_api_layer_403_isolation_and_staff_gate():
+def test_api_layer_403_isolation_and_staff_gate(monkeypatch):
+    monkeypatch.setenv("SAFE_ACT_STAFF_PASSCODE", "ephemeral-pytest-staff-secret")
     client = TestClient(app)
+    # 1. Unsigned role headers rejected on split evidence tools
     assert client.get("/tools/device/ORD-343AC48B14", headers={"X-Agent-Role": "LedgerAnalyst"}).status_code == 403
     assert client.get("/tools/ledger/ORD-343AC48B14", headers={"X-Agent-Role": "DeviceContextAnalyst"}).status_code == 403
+    # 2. Staff passcode verified without hardcoded defaults
     assert client.post("/staff/verify", headers={"X-Staff-Token": "invalid"}).status_code == 403
-    assert client.post("/staff/verify", headers={"X-Staff-Token": "safeact-auditor-2026"}).status_code == 200
+    assert client.post("/staff/verify", headers={"X-Staff-Token": "ephemeral-pytest-staff-secret"}).status_code == 200
     assert client.post("/config/preset", json={"preset": "B3_request_time_only"}).status_code == 403
+    # 3. Compromised Tier-1 Agent caller blocked (HTTP 403) from self-minting, self-approving, executing, or promoting
+    agent_hdr = {"X-SafeAct-Test-Caller": "agent"}
+    assert client.post("/auth/agent-token", json={"role": "LedgerAnalyst", "tx_id": "TX-1"}, headers=agent_hdr).status_code == 403
+    assert client.post("/approvals/appr-1/approve", json={"who": "compromised_agent"}, headers=agent_hdr).status_code == 403
+    assert client.post("/approvals/appr-1/revoke", json={"who": "compromised_agent"}, headers=agent_hdr).status_code == 403
+    assert client.post("/execute", json={"capability_jwt": "x", "tx_id": "TX-1", "action": "capture_payment", "amount_usd": 5.0}, headers=agent_hdr).status_code == 403
+    assert client.post("/learning/promote/cand-1", headers={**agent_hdr, "X-Staff-Token": "ephemeral-pytest-staff-secret"}).status_code == 403
+    # 4. Control plane health confirms zero LLM API key mounted in Tier-2
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert client.get("/health").json()["has_llm_api_key"] is False
 
 
 def test_pdp_blocks_protected_target_and_remark_only_corroboration(env):
@@ -144,3 +157,35 @@ def test_semantic_replay_and_serialized_cancel_boundary(env):
     late = msvc.customer_cancel_order(oid, tok)
     assert late["boundary"] == "AFTER_EXECUTION_CLAIM" and late["refund_required"] is True
     assert store.verify_audit_chain()["valid"] is True
+
+
+def test_durable_event_dedupe_and_delegated_policy(env):
+    from safe_act.gateway.event_reactor import evaluate_delegated_policy, persist_and_publish_event, process_durable_event
+
+    store, pdp, gw, msvc = env
+    # 1. Server-side delegated policy rule (auto-approves within bounds, escalates above cap/risk/injection)
+    ok_pol = evaluate_delegated_policy("capture_payment", 25.0, 0.12, "AUTHORIZED_PENDING_REVIEW", False)
+    assert ok_pol["auto_approve"] is True and ok_pol["decision"] == "AUTO_APPROVED"
+    hi_amt = evaluate_delegated_policy("capture_payment", 250.0, 0.12, "AUTHORIZED_PENDING_REVIEW", False)
+    assert hi_amt["auto_approve"] is False and hi_amt["decision"] == "ESCALATED"
+    hi_risk = evaluate_delegated_policy("capture_payment", 20.0, 0.85, "AUTHORIZED_PENDING_REVIEW", False)
+    assert hi_risk["auto_approve"] is False and hi_risk["decision"] == "ESCALATED"
+    inj_pol = evaluate_delegated_policy("capture_payment", 10.0, 0.05, "AUTHORIZED_PENDING_REVIEW", True)
+    assert inj_pol["auto_approve"] is False and inj_pol["decision"] == "ESCALATED"
+
+    # 2. Firestore .create() event deduplication + idempotent processing
+    ev_id = f"wh-dedupe-{uuid.uuid4().hex[:8]}"
+    first = persist_and_publish_event(store, event_id=ev_id, event_type="PAYMENT.CAPTURE.COMPLETED", source="PayPal Webhook", order_id="ORD-TEST", publish=False)
+    second = persist_and_publish_event(store, event_id=ev_id, event_type="PAYMENT.CAPTURE.COMPLETED", source="PayPal Webhook", order_id="ORD-TEST", publish=False)
+    assert first["duplicate"] is False and second["duplicate"] is True
+
+    r1 = process_durable_event(store, pdp, gw, ev_id, dry_run=True)
+    r2 = process_durable_event(store, pdp, gw, ev_id, dry_run=True)
+    assert r1["status"] == "COMPLETED" and r1["decision_at"] is not None and r1["provider_confirmed_at"] is not None
+    assert r2.get("already_processed") is True
+
+    # 3. Compromised Tier-1 Agent blocked (403) from /internal/events/process & /policy/evaluate-approval
+    client = TestClient(app)
+    agent_hdr = {"X-SafeAct-Test-Caller": "agent"}
+    assert client.post("/internal/events/process", json={"event_id": ev_id}, headers=agent_hdr).status_code == 403
+    assert client.post("/policy/evaluate-approval", json={"approval_id": "a", "order_id": "o", "action": "capture_payment", "amount_usd": 5.0, "ml_risk_score": 0.1}, headers=agent_hdr).status_code == 403

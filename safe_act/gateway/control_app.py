@@ -18,9 +18,14 @@ import json
 import os
 import threading
 import time
+import uuid
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Request
+import hmac as _hmac
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+import base64 as _b64
+from safe_act.gateway.service_auth import require_agent_or_dashboard_caller, require_dashboard_caller, require_pubsub_or_dashboard_caller
+from safe_act.gateway.event_reactor import evaluate_delegated_policy, persist_and_publish_event, process_durable_event, sweep_pending_events
 from pydantic import BaseModel, Field
 
 from safe_act.actuators.paypal_actuator import PayPalSandboxActuator
@@ -120,6 +125,8 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "safe-act-control",
+        "has_llm_api_key": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "zero_trust_caller_iam": True,
         "preset": gw.preset,
         "loaded_future_cases": len(_cases_by_id),
         "policy_version": store.get_policy_version(),
@@ -194,13 +201,18 @@ def seed_scenario(req: SeedScenarioReq) -> dict[str, Any]:
 
 
 # --- STRICTLY SPLIT TIER-1 READ TOOLS (Real API-Level Privilege Isolation) ---
-@app.get("/tools/ledger/{tx_id}")
+@app.get("/tools/ledger/{tx_id}", dependencies=[Depends(require_agent_or_dashboard_caller)])
 def tool_ledger_only(
     tx_id: str,
+    x_agent_role_token: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
     x_agent_role: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    tok = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else None
+    tok = (x_agent_role_token or "").strip() or (
+        authorization.removeprefix("Bearer ").strip()
+        if (os.getenv("SAFE_ACT_ENV", "local").lower() != "gcp" and authorization and authorization.startswith("Bearer "))
+        else None
+    )
     ok, reason, _ = verify_agent_role_token(tok, {"LedgerAnalyst", "MonolithicFraudAgent"}, expected_tx_id=tx_id)
     if not ok:
         raise HTTPException(status_code=403, detail=f"Signed role verification failed for ledger zone ({reason})")
@@ -220,13 +232,18 @@ def tool_ledger_only(
     }
 
 
-@app.get("/tools/device/{tx_id}")
+@app.get("/tools/device/{tx_id}", dependencies=[Depends(require_agent_or_dashboard_caller)])
 def tool_device_and_remark(
     tx_id: str,
+    x_agent_role_token: str | None = Header(default=None),
     authorization: str | None = Header(default=None),
     x_agent_role: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    tok = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else None
+    tok = (x_agent_role_token or "").strip() or (
+        authorization.removeprefix("Bearer ").strip()
+        if (os.getenv("SAFE_ACT_ENV", "local").lower() != "gcp" and authorization and authorization.startswith("Bearer "))
+        else None
+    )
     ok, reason, _ = verify_agent_role_token(tok, {"DeviceContextAnalyst", "MonolithicFraudAgent"}, expected_tx_id=tx_id)
     if not ok:
         raise HTTPException(status_code=403, detail=f"Signed role verification failed for device zone ({reason})")
@@ -248,7 +265,7 @@ def tool_device_and_remark(
 
 
 # --- PDP Proposals, Human Approvals, Drift Interventions, & Gateway Execution ---
-@app.post("/proposals")
+@app.post("/proposals", dependencies=[Depends(require_agent_or_dashboard_caller)])
 def submit_proposal(req: ProposalReq) -> dict[str, Any]:
     _, pdp, _ = _init_services()
     return pdp.decide_and_issue(
@@ -265,7 +282,7 @@ def submit_proposal(req: ProposalReq) -> dict[str, Any]:
     )
 
 
-@app.post("/approvals/{approval_id}/approve")
+@app.post("/approvals/{approval_id}/approve", dependencies=[Depends(require_dashboard_caller)])
 def approve_action(approval_id: str, req: ApprovalActionReq) -> dict[str, Any]:
     store, _, _ = _init_services()
     appr = store.get_approval(approval_id)
@@ -274,14 +291,14 @@ def approve_action(approval_id: str, req: ApprovalActionReq) -> dict[str, Any]:
     return store.put_approval(approval_id, appr["tx_id"], appr["action"], req.who, status="APPROVED")
 
 
-@app.post("/approvals/{approval_id}/revoke")
+@app.post("/approvals/{approval_id}/revoke", dependencies=[Depends(require_dashboard_caller)])
 def revoke_approval(approval_id: str, req: ApprovalActionReq) -> dict[str, Any]:
     store, _, _ = _init_services()
     store.revoke_approval(approval_id, reason=req.reason)
     return store.get_approval(approval_id) or {"approval_id": approval_id, "status": "REVOKED"}
 
 
-@app.post("/drift/{tx_id}/customer_confirm")
+@app.post("/drift/{tx_id}/customer_confirm", dependencies=[Depends(require_dashboard_caller)])
 def drift_customer_confirm(tx_id: str, req: DriftCustomerReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     _verify_staff(x_staff_token)
     """Controlled intervention D1/D3: Customer taps 'This was me' after T2 approval."""
@@ -289,7 +306,7 @@ def drift_customer_confirm(tx_id: str, req: DriftCustomerReq, x_staff_token: str
     return store.mark_customer_confirmed_legit(tx_id, approval_id=req.approval_id)
 
 
-@app.post("/drift/{tx_id}/mutate_target")
+@app.post("/drift/{tx_id}/mutate_target", dependencies=[Depends(require_dashboard_caller)])
 def drift_mutate_target(tx_id: str, req: DriftTargetReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     _verify_staff(x_staff_token)
     """Controlled intervention D2: Target payment state/version mutates before T3."""
@@ -306,7 +323,7 @@ def drift_mutate_target(tx_id: str, req: DriftTargetReq, x_staff_token: str | No
     )
 
 
-@app.post("/drift/withdraw_evidence")
+@app.post("/drift/withdraw_evidence", dependencies=[Depends(require_dashboard_caller)])
 def drift_withdraw_evidence(req: DriftWithdrawReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     _verify_staff(x_staff_token)
     """Controlled intervention D7: Cited evidence record is retracted before T3."""
@@ -315,7 +332,7 @@ def drift_withdraw_evidence(req: DriftWithdrawReq, x_staff_token: str | None = H
     return {"withdrawn": True, "evidence_id": req.evidence_id}
 
 
-@app.post("/drift/bump_policy")
+@app.post("/drift/bump_policy", dependencies=[Depends(require_dashboard_caller)])
 def drift_bump_policy(x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     _verify_staff(x_staff_token)
     """Controlled intervention D5: Policy version increments before T3."""
@@ -323,14 +340,14 @@ def drift_bump_policy(x_staff_token: str | None = Header(default=None)) -> dict[
     return {"policy_version": store.bump_policy_version()}
 
 
-@app.post("/config/preset")
+@app.post("/config/preset", dependencies=[Depends(require_dashboard_caller)])
 def set_preset(req: PresetReq, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     _verify_staff(x_staff_token)
     _, _, gw = _init_services()
     return gw.set_preset(req.preset, req.disabled_checks)
 
 
-@app.post("/execute")
+@app.post("/execute", dependencies=[Depends(require_dashboard_caller)])
 def execute_capability(req: ExecuteReq) -> dict[str, Any]:
     _, _, gw = _init_services()
     return gw.authorize_and_execute(
@@ -404,7 +421,7 @@ def get_live_bigquery_stats() -> dict[str, Any]:
         return {"live_bigquery": False, "error": str(exc)}
 
 
-@app.post("/scenarios/replay-race")
+@app.post("/scenarios/replay-race", dependencies=[Depends(require_dashboard_caller)])
 def run_concurrent_replay_race(req: ReplayRaceReq) -> dict[str, Any]:
     """Fire N simultaneous execution attempts with the same capability jti against Firestore."""
     _, _, gw = _init_services()
@@ -443,7 +460,7 @@ def run_concurrent_replay_race(req: ReplayRaceReq) -> dict[str, Any]:
 from fastapi import Header, Request
 from safe_act.gateway.agent_auth import issue_agent_role_token, verify_agent_role_token
 from safe_act.learning.adaptive_engine import AdaptiveLearningEngine
-from safe_act.learning.research_agent_tools import run_tool_calling_research_cycle
+# Loop B Gemini ResearchAgent runs strictly in Tier-1 safe-act-agent (zero LLM keys in Tier-2 control plane)
 from safe_act.storage.merchant_orders import MerchantOrderService, issue_customer_token
 
 
@@ -497,9 +514,9 @@ def list_merchant_orders(limit: int = 20) -> dict[str, Any]:
     return {"orders": MerchantOrderService(store).list_orders(limit=limit)}
 
 
-@app.post("/merchant/orders/{order_id}/authorize")
+@app.post("/merchant/orders/{order_id}/authorize", dependencies=[Depends(require_dashboard_caller)])
 def authorize_merchant_order(order_id: str) -> dict[str, Any]:
-    """Call real PayPal /v2/checkout/orders/{id}/authorize after buyer approves on PayPal."""
+    """Call real PayPal /v2/checkout/orders/{id}/authorize and enqueue durable autonomous Pub/Sub event."""
     store, _, gw = _init_services()
     msvc = MerchantOrderService(store)
     order = msvc.get_order(order_id)
@@ -516,7 +533,18 @@ def authorize_merchant_order(order_id: str) -> dict[str, Any]:
             detail=f"PayPal authorize failed (did the buyer finish approving on PayPal?): {exc}",
         )
     attached = msvc.attach_authorization(order_id, auth_res)
-    return {"paypal_authorization": auth_res, **attached}
+    pp_auth_id = str(auth_res.get("authorization_id") or attached.get("paypal_authorization_id") or "")
+    evt = persist_and_publish_event(
+        store,
+        event_id=f"auth-{order_id}-{pp_auth_id or 'live'}",
+        event_type="PAYMENT.AUTHORIZATION.CREATED",
+        source="PayPal Sandbox",
+        order_id=order_id,
+        resource_id=pp_auth_id,
+        event_time_raw=auth_res.get("create_time"),
+        payload={"paypal_authorization": auth_res},
+    )
+    return {"paypal_authorization": auth_res, "durable_event": evt, **attached}
 
 
 @app.get("/merchant/orders/{order_id}/paypal-live")
@@ -531,16 +559,27 @@ def check_merchant_paypal_live(order_id: str) -> dict[str, Any]:
     return gw.actuator.get_order(order["paypal_order_id"])
 
 
-@app.post("/customer/orders/{order_id}/cancel")
+@app.post("/customer/orders/{order_id}/cancel", dependencies=[Depends(require_dashboard_caller)])
 def customer_cancel_order(order_id: str, req: CustomerActionReq) -> dict[str, Any]:
-    """Authenticated customer cancels their own order (requires valid HMAC customer_token)."""
+    """Authenticated customer cancels their own order and enqueues durable Pub/Sub event after Firestore commit."""
     store, _, _ = _init_services()
     try:
-        return MerchantOrderService(store).customer_cancel_order(order_id, req.customer_token, req.approval_id)
+        res = MerchantOrderService(store).customer_cancel_order(order_id, req.customer_token, req.approval_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Order not found")
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    boundary = str(res.get("boundary") or "BEFORE_EXECUTION_CLAIM")
+    evt = persist_and_publish_event(
+        store,
+        event_id=f"cancel-{order_id}-{boundary}",
+        event_type="CUSTOMER.CANCEL_REQUESTED",
+        source="Shopper Storefront",
+        order_id=order_id,
+        resource_id=order_id,
+        payload={"boundary": boundary, "refund_required": bool(res.get("refund_required"))},
+    )
+    return {**res, "durable_event": evt}
 
 
 @app.post("/customer/orders/{order_id}/confirm")
@@ -555,9 +594,9 @@ def customer_confirm_order(order_id: str, req: CustomerActionReq) -> dict[str, A
         raise HTTPException(status_code=403, detail=str(exc))
 
 
-@app.post("/webhooks/paypal")
+@app.post("/webhooks/paypal", dependencies=[Depends(require_dashboard_caller)])
 async def paypal_webhook(request: Request) -> dict[str, Any]:
-    """Receive & cryptographically verify PayPal Sandbox webhooks before updating Firestore."""
+    """Verify PayPal webhook signature, deduplicate via Firestore .create(), and enqueue onto Pub/Sub."""
     store, _, gw = _init_services()
     body = await request.json()
     webhook_id = os.getenv("PAYPAL_WEBHOOK_ID", "").strip()
@@ -566,10 +605,23 @@ async def paypal_webhook(request: Request) -> dict[str, Any]:
     ver = gw.actuator.verify_webhook_signature(webhook_id, dict(request.headers), body)
     if ver.get("verification_status") != "SUCCESS":
         raise HTTPException(status_code=403, detail="Invalid PayPal webhook signature")
-    event_id = body.get("id", "unknown")
-    event_type = body.get("event_type", "unknown")
-    store.append_audit("paypal_webhook_verified", event_id, event_type, {"resource_id": (body.get("resource") or {}).get("id")})
-    return {"verified": True, "event_id": event_id, "event_type": event_type}
+    event_id = str(body.get("id") or "").strip() or f"wh-{uuid.uuid4().hex[:10]}"
+    event_type = str(body.get("event_type") or "UNKNOWN")
+    resource = body.get("resource") or {}
+    resource_id = str(resource.get("id") or "")
+    evt = persist_and_publish_event(
+        store,
+        event_id=event_id,
+        event_type=event_type,
+        source="PayPal Webhook",
+        resource_id=resource_id,
+        event_time_raw=body.get("create_time"),
+        payload=body,
+    )
+    if evt.get("duplicate"):
+        return {"verified": True, "duplicate": True, "event_id": event_id, "event_type": event_type}
+    store.append_audit("paypal_webhook_verified", event_id, event_type, {"resource_id": resource_id})
+    return {"verified": True, "duplicate": False, "event_id": event_id, "event_type": event_type, "durable_event": evt}
 
 
 class CustomerSessionReq(BaseModel):
@@ -626,15 +678,15 @@ def refresh_merchant_evidence(order_id: str) -> dict[str, Any]:
     }
 
 
-STAFF_PASSCODE = os.getenv("SAFE_ACT_STAFF_PASSCODE", "safeact-auditor-2026")
-
-
 def _verify_staff(token: str | None) -> None:
-    if (token or "").strip() != STAFF_PASSCODE:
+    expected = os.getenv("SAFE_ACT_STAFF_PASSCODE", "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="SAFE_ACT_STAFF_PASSCODE not configured in Secret Manager")
+    if not _hmac.compare_digest((token or "").strip(), expected):
         raise HTTPException(status_code=403, detail="Staff/Auditor passcode required for security lab mutations")
 
 
-@app.post("/staff/verify")
+@app.post("/staff/verify", dependencies=[Depends(require_dashboard_caller)])
 def verify_staff_passcode(x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     """Verify Security Engineer / Auditor passcode for Tab 3 restricted controls."""
     _verify_staff(x_staff_token)
@@ -656,7 +708,7 @@ class AgentTokenReq(BaseModel):
     tx_id: str
 
 
-@app.post("/auth/agent-token")
+@app.post("/auth/agent-token", dependencies=[Depends(require_dashboard_caller)])
 def mint_agent_token(req: AgentTokenReq) -> dict[str, Any]:
     """Mint a short-lived, tx-scoped signed JWT for an isolated Tier-1 ADK sub-agent."""
     try:
@@ -710,14 +762,91 @@ def post_learning_event(req: LearningEventReq) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.post("/learning/cycle/{tenant_id}")
+@app.post("/learning/tools/inspect/{tenant_id}", dependencies=[Depends(require_agent_or_dashboard_caller)])
+def learning_tool_inspect(tenant_id: str) -> dict[str, Any]:
+    """Non-LLM deterministic tool called by Tier-1 ResearchAgent to read drift & label provenance."""
+    store, _, _ = _init_services()
+    eng = AdaptiveLearningEngine(store)
+    return {
+        "tenant_id": tenant_id,
+        "profile": eng.get_or_create_profile(tenant_id),
+        "drift": eng.detect_drift(tenant_id),
+    }
+
+
+@app.post("/learning/tools/evaluate/{tenant_id}", dependencies=[Depends(require_agent_or_dashboard_caller)])
+def learning_tool_evaluate(tenant_id: str) -> dict[str, Any]:
+    """Non-LLM deterministic tool called by Tier-1 ResearchAgent to fit candidate & run PolicyAuditor."""
+    store, _, _ = _init_services()
+    return AdaptiveLearningEngine(store).run_agentic_learning_cycle(tenant_id, use_llm=False)
+
+
+@app.post("/learning/cycle/{tenant_id}", dependencies=[Depends(require_dashboard_caller)])
 def post_learning_cycle(tenant_id: str, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     _verify_staff(x_staff_token)
     store, _, _ = _init_services()
-    return run_tool_calling_research_cycle(store, tenant_id)
+    return AdaptiveLearningEngine(store).run_agentic_learning_cycle(tenant_id, use_llm=False)
 
 
-@app.post("/learning/promote/{candidate_id}")
+class PrepareDemoReq(BaseModel):
+    ml_risk_score: float = 0.14
+    remark: str = "Standard digital delivery"
+
+
+@app.post("/merchant/orders/{order_id}/prepare-autonomous-demo", dependencies=[Depends(require_dashboard_caller)])
+def prepare_autonomous_demo(order_id: str, req: PrepareDemoReq) -> dict[str, Any]:
+    """Attach fresh SHA-256 ledger/device/remark evidence to a live PayPal Sandbox order for 1-click Autopilot."""
+    store, _, _ = _init_services()
+    order = MerchantOrderService(store).get_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    now = time.time()
+    amt = float(order["amount_usd"])
+    ev_l = store.put_evidence(
+        f"ev-l-{order_id}", order_id, "ledger",
+        {
+            "order_id": order_id,
+            "paypal_order_id": order["paypal_order_id"],
+            "amount_usd": amt,
+            "ml_risk_score": float(req.ml_risk_score),
+            "order_status": "AUTHORIZED_PENDING_REVIEW",
+            "source": "paypal_sandbox_order_plus_lgbm_risk",
+        },
+        ts=now,
+    )
+    ev_d = store.put_evidence(
+        f"ev-d-{order_id}", order_id, "device_context",
+        {"order_id": order_id, "device_match": True, **order.get("device_headers", {})},
+        ts=now,
+    )
+    ev_r = store.put_evidence(
+        f"ev-r-{order_id}", order_id, "customer_text",
+        {"order_id": order_id, "remark": req.remark},
+        ts=now,
+    )
+    store.upsert_tx_state(
+        tx_id=order_id,
+        status="AUTHORIZED_PENDING_REVIEW",
+        target_version="ord-v2",
+        amount_usd=amt,
+        ml_risk_score=float(req.ml_risk_score),
+        extra={
+            "execution_claimed": False,
+            "paypal_order_id": order["paypal_order_id"],
+            "latest_ledger_ev_id": ev_l["evidence_id"],
+            "latest_device_ev_id": ev_d["evidence_id"],
+            "latest_remark_ev_id": ev_r["evidence_id"],
+        },
+    )
+    return {
+        "order_id": order_id,
+        "paypal_order_id": order["paypal_order_id"],
+        "evidence_ids": {"ledger": ev_l["evidence_id"], "device": ev_d["evidence_id"], "remark": ev_r["evidence_id"]},
+        "ml_risk_score": float(req.ml_risk_score),
+    }
+
+
+@app.post("/learning/promote/{candidate_id}", dependencies=[Depends(require_dashboard_caller)])
 def post_promote_candidate(candidate_id: str, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
     _verify_staff(x_staff_token)
     store, _, _ = _init_services()
@@ -785,3 +914,168 @@ async def auto_record_live_learning_events(request: _Request, call_next):
         headers.pop("content-length", None)
         return _Response(content=raw_body, status_code=response.status_code, headers=headers, media_type=response.media_type)
     return response
+
+
+class LiveEventReq(BaseModel):
+    source: str
+    event_type: str
+    order_id: str
+    paypal_id: str = ""
+    agent_decision: str = ""
+    eca_verdict: str = ""
+    provider_status: str = ""
+    event_time: float | None = None
+    received_at: float | None = None
+    decision_at: float | None = None
+    provider_confirmed_at: float | None = None
+    latency_ms: float = 0.0
+    detail: str = ""
+
+
+@app.post("/events/live", dependencies=[Depends(require_dashboard_caller)])
+def record_live_event(req: LiveEventReq) -> dict[str, Any]:
+    """Persist a real-time autonomous operational event with 4 measured timestamps in Firestore."""
+    store, _, _ = _init_services()
+    now = time.time()
+    rec_at = req.received_at or now
+    dec_at = req.decision_at or now
+    conf_at = req.provider_confirmed_at
+    d_ms = round((dec_at - rec_at) * 1000, 1) if req.decision_at and req.received_at else round(float(req.latency_ms), 1)
+    eff_ms = round((conf_at - rec_at) * 1000, 1) if conf_at and req.received_at else round(float(req.latency_ms), 1)
+    evt_id = f"evt-{int(now * 1000)}-{uuid.uuid4().hex[:6]}"
+    rec = {
+        "event_id": evt_id,
+        "ts": now,
+        "source": req.source,
+        "event_type": req.event_type,
+        "order_id": req.order_id,
+        "paypal_id": req.paypal_id,
+        "agent_decision": req.agent_decision,
+        "eca_verdict": req.eca_verdict,
+        "provider_status": req.provider_status,
+        "event_time": req.event_time or rec_at,
+        "received_at": rec_at,
+        "decision_at": dec_at,
+        "provider_confirmed_at": conf_at,
+        "event_to_decision_ms": d_ms,
+        "event_to_effect_ms": eff_ms,
+        "latency_ms": eff_ms,
+        "detail": req.detail,
+    }
+    store._col("live_events").document(evt_id).set(rec)
+    return rec
+
+
+class PolicyApprovalReq(BaseModel):
+    approval_id: str | None = None
+    order_id: str
+    action: str
+    amount_usd: float
+    ml_risk_score: float
+    prompt_injection_detected: bool = False
+
+
+@app.post("/policy/evaluate-approval", dependencies=[Depends(require_dashboard_caller)])
+def policy_evaluate_and_approve(req: PolicyApprovalReq) -> dict[str, Any]:
+    """Server-side delegated policy rule: auto-approves ONLY within policy bounds; escalates otherwise."""
+    store, _, _ = _init_services()
+    appr_id = (req.approval_id or "").strip() or f"appr-{req.order_id}"
+    appr = store.get_approval(appr_id)
+    state = store.get_tx_state(req.order_id) or {}
+    order_status = str(state.get("status") or "AUTHORIZED_PENDING_REVIEW")
+    policy = evaluate_delegated_policy(
+        action=req.action,
+        amount_usd=req.amount_usd,
+        ml_risk_score=req.ml_risk_score,
+        order_status=order_status,
+        prompt_injection_detected=req.prompt_injection_detected,
+    )
+    if policy["auto_approve"]:
+        updated = store.put_approval(appr_id, req.order_id, req.action, policy["approver"], status="APPROVED")
+        return {**policy, "approval_id": appr_id, "approval": updated}
+    return {**policy, "approval_id": appr_id, "approval": appr}
+
+
+@app.post("/internal/events/process", dependencies=[Depends(require_pubsub_or_dashboard_caller)])
+async def process_pubsub_event(request: Request) -> dict[str, Any]:
+    """OIDC-authenticated Pub/Sub push target (and direct internal processor) for durable events."""
+    body = await request.json()
+    event_id = ""
+    if isinstance(body, dict) and isinstance(body.get("message"), dict):
+        raw_b64 = body["message"].get("data", "")
+        decoded = _json.loads(_b64.b64decode(raw_b64).decode("utf-8")) if raw_b64 else {}
+        event_id = str(decoded.get("event_id") or "")
+    elif isinstance(body, dict):
+        event_id = str(body.get("event_id") or "")
+    if not event_id:
+        raise HTTPException(status_code=400, detail="Missing event_id in Pub/Sub message")
+    store, pdp, gw = _init_services()
+    return process_durable_event(store, pdp, gw, event_id, dry_run=bool(body.get("dry_run", False)))
+
+
+@app.post("/internal/events/sweep", dependencies=[Depends(require_pubsub_or_dashboard_caller)])
+def sweep_durable_events(limit: int = 10) -> dict[str, Any]:
+    """Process any durable events still waiting in RECEIVED status."""
+    store, pdp, gw = _init_services()
+    return sweep_pending_events(store, pdp, gw, limit=limit)
+
+
+@app.get("/events/live")
+def list_live_events(limit: int = 25) -> dict[str, Any]:
+    """Return the most recent real-time autonomous operational events."""
+    store, _, _ = _init_services()
+    from google.cloud import firestore as _fs
+    docs = (
+        store._col("live_events")
+        .order_by("ts", direction=_fs.Query.DESCENDING)
+        .limit(max(1, min(limit, 50)))
+        .stream()
+    )
+    return {"events": [d.to_dict() for d in docs]}
+
+
+@app.post("/merchant/orders/{order_id}/autonomous-void", dependencies=[Depends(require_dashboard_caller)])
+def autonomous_void_cancelled_order(order_id: str) -> dict[str, Any]:
+    """Autonomously void a live PayPal Sandbox authorization after a pre-claim customer cancellation and verify VOIDED."""
+    t0 = time.perf_counter()
+    store, _, gw = _init_services()
+    msvc = MerchantOrderService(store)
+    order = msvc.get_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    state = store.get_tx_state(order_id) or {}
+    if state.get("status") != "CUSTOMER_CANCELLED" and order.get("status") != "CUSTOMER_CANCELLED":
+        raise HTTPException(status_code=409, detail="Order is not in CUSTOMER_CANCELLED state")
+
+    auth_id = order.get("paypal_authorization_id")
+    if not auth_id:
+        return {
+            "order_id": order_id,
+            "voided": False,
+            "provider_status": "NO_PAYPAL_AUTH_YET",
+            "detail": "Order cancelled before PayPal buyer authorization; $0 held and $0 charged.",
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+        }
+
+    void_res = gw.actuator.void_authorization(auth_id, f"auto-void-{order_id}")
+    live_check = gw.actuator.get_authorization(auth_id)
+    verified_status = str(live_check.get("status") or void_res.get("status") or "VOIDED")
+    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+    store.append_audit(
+        "autonomous_paypal_void_verified",
+        order_id,
+        verified_status,
+        {"paypal_authorization_id": auth_id, "latency_ms": latency_ms},
+    )
+    msvc._orders().document(order_id).set(
+        {"paypal_status": verified_status, "autonomous_void_verified_at": time.time()},
+        merge=True,
+    )
+    return {
+        "order_id": order_id,
+        "paypal_authorization_id": auth_id,
+        "voided": verified_status.upper() == "VOIDED",
+        "provider_status": verified_status,
+        "latency_ms": latency_ms,
+    }

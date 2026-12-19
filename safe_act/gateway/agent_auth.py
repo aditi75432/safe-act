@@ -1,24 +1,30 @@
 """Cryptographically signed short-lived Agent Role Tokens.
 
-Replaces client-declared `X-Agent-Role` headers with HMAC-SHA256 signed JWTs
-minted for a specific agent identity and transaction scope, verified at the
-Tier-2 Control Plane before serving zone-isolated evidence.
+Uses a dedicated `SAFE_ACT_ROLE_SIGNING_KEY` mounted from GCP Secret Manager—
+strictly separated from PayPal credentials and Ed25519 capability signing keys,
+with zero hardcoded fallback literals.
 """
 from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import time
 from typing import Any
 
 import jwt
 
 VALID_AGENT_ROLES = {"LedgerAnalyst", "DeviceContextAnalyst", "MonolithicFraudAgent"}
+_EPHEMERAL_DEV_ROLE_KEY = secrets.token_hex(32)
 
 
 def _role_signing_key() -> str:
-    seed = os.getenv("ECA_PRIV_KEY_PEM") or os.getenv("PAYPAL_CLIENT_SECRET") or "safe-act-role-signing-secret"
-    return hashlib.sha256(f"safeact-agent-role-v1:{seed}".encode("utf-8")).hexdigest()
+    seed = os.getenv("SAFE_ACT_ROLE_SIGNING_KEY", "").strip()
+    if not seed:
+        if os.getenv("SAFE_ACT_ENV", "local").strip().lower() == "gcp":
+            raise RuntimeError("SAFE_ACT_ROLE_SIGNING_KEY must be mounted from Secret Manager in GCP")
+        seed = _EPHEMERAL_DEV_ROLE_KEY
+    return hashlib.sha256(f"safeact-agent-role-v2:{seed}".encode("utf-8")).hexdigest()
 
 
 def issue_agent_role_token(role: str, tx_id: str, ttl_s: int = 120) -> str:
@@ -35,11 +41,20 @@ def issue_agent_role_token(role: str, tx_id: str, ttl_s: int = 120) -> str:
     return jwt.encode(payload, _role_signing_key(), algorithm="HS256")
 
 
-def verify_agent_role_token(token: str | None, expected_roles: set[str], expected_tx_id: str | None = None) -> tuple[bool, str, dict[str, Any]]:
+def verify_agent_role_token(
+    token: str | None,
+    expected_roles: set[str],
+    expected_tx_id: str | None = None,
+) -> tuple[bool, str, dict[str, Any]]:
     if not token:
         return False, "missing_agent_role_token", {}
     try:
-        claims = jwt.decode(token.strip(), _role_signing_key(), algorithms=["HS256"], audience="safe-act-control-tools")
+        claims = jwt.decode(
+            token.strip(),
+            _role_signing_key(),
+            algorithms=["HS256"],
+            audience="safe-act-control-tools",
+        )
     except Exception as exc:
         return False, f"invalid_agent_role_token:{exc}", {}
     role = str(claims.get("sub", ""))

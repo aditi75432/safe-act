@@ -1,11 +1,8 @@
-"""Genuine Gemini Function-Calling Orchestrator for Loop B (DriftAgent -> ResearchAgent -> PolicyAuditor).
+"""Gemini Function-Calling ResearchAgent for Loop B — Runs Strictly in Tier-1 Agent Container.
 
-Rather than returning a static prose paragraph, ResearchAgent invokes real Python tools via
-Gemini function calling:
-  1. `inspect_tenant_drift_and_events(tenant_id)` -> reads live Firestore profile, drift metrics,
-     and provenance-filtered verified vs. excluded events.
-  2. `train_evaluate_and_audit_candidate(tenant_id)` -> executes deterministic candidate fitting,
-     holdout calibration check, and the immutable PolicyAuditor ECA security regression gate.
+All LLM calls execute inside `safe-act-agent` (holding ONLY `GEMINI_API_KEY`).
+The agent calls deterministic, non-LLM inspect/evaluate endpoints on `safe-act-control`
+using Cloud Run OIDC service identity and NEVER holds Firestore, signing, or PayPal credentials.
 """
 from __future__ import annotations
 
@@ -13,30 +10,32 @@ import os
 import time
 from typing import Any
 
+import httpx
 from google import genai
 from google.genai import types
 
-from safe_act.learning.adaptive_engine import AdaptiveLearningEngine
-from safe_act.storage.firestore_store import FirestoreECAStore
+
+from safe_act.core.oidc_client import cloud_run_id_headers as _oidc_headers
 
 
-def run_tool_calling_research_cycle(store: FirestoreECAStore, tenant_id: str) -> dict[str, Any]:
-    eng = AdaptiveLearningEngine(store)
+def run_remote_tool_calling_research_cycle(control_url: str, tenant_id: str) -> dict[str, Any]:
+    """Execute Loop B Gemini function-calling inside Tier-1 `safe-act-agent`."""
+    base = control_url.rstrip("/")
     tool_trace: list[dict[str, Any]] = []
     captured: dict[str, Any] = {}
 
     def inspect_tenant_drift_and_events(target_tenant_id: str) -> dict[str, Any]:
-        """Inspect a merchant tenant's live Firestore profile, drift signals, and label-quality counts."""
+        """Inspect live cohort/tenant drift signals and provenance-filtered verified vs. excluded events."""
         t0 = time.perf_counter()
         tid = target_tenant_id or tenant_id
-        drift = eng.detect_drift(tid)
-        profile = eng.get_or_create_profile(tid)
-        out = {
-            "tenant_id": tid,
-            "active_model_version": profile.get("active_model_version"),
-            "active_threshold": profile.get("active_threshold"),
-            "drift": drift,
-        }
+        resp = httpx.post(
+            f"{base}/learning/tools/inspect/{tid}",
+            headers=_oidc_headers(base),
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        out = resp.json()
+        drift = out.get("drift") or {}
         captured["drift"] = drift
         tool_trace.append({
             "step": len(tool_trace) + 1,
@@ -53,10 +52,16 @@ def run_tool_calling_research_cycle(store: FirestoreECAStore, tenant_id: str) ->
         return out
 
     def train_evaluate_and_audit_candidate(target_tenant_id: str) -> dict[str, Any]:
-        """Train a provenance-gated candidate threshold/calibrator, evaluate on holdout, and run the immutable PolicyAuditor ECA security regression gate."""
+        """Fit a provenance-gated candidate threshold/calibrator and run the immutable PolicyAuditor check."""
         t0 = time.perf_counter()
         tid = target_tenant_id or tenant_id
-        cycle = eng.run_agentic_learning_cycle(tid, use_llm=False)
+        resp = httpx.post(
+            f"{base}/learning/tools/evaluate/{tid}",
+            headers=_oidc_headers(base),
+            timeout=60.0,
+        )
+        resp.raise_for_status()
+        cycle = resp.json()
         captured["cycle"] = cycle
         cand = cycle.get("candidate") or {}
         tool_trace.append({
@@ -90,11 +95,11 @@ def run_tool_calling_research_cycle(store: FirestoreECAStore, tenant_id: str) ->
         try:
             client = genai.Client(api_key=api_key)
             prompt = (
-                f"You are Safe-Act's autonomous ResearchAgent governing tenant '{tenant_id}'. "
-                "Follow this exact two-step scientific protocol using your tools:\n"
-                "1. Call `inspect_tenant_drift_and_events` to verify live drift metrics and confirm unverified cancellations were excluded.\n"
-                "2. Call `train_evaluate_and_audit_candidate` to fit the deterministic candidate model and verify the immutable PolicyAuditor ECA security regression gate.\n"
-                "3. After reading both tool outputs, write a concise 2-sentence promotion recommendation citing exact holdout F1/FP/Brier improvements and confirming whether the ECA gate passed."
+                f"You are Safe-Act's ResearchAgent running in the isolated Tier-1 agent container for tenant '{tenant_id}'. "
+                "Follow this two-step protocol using your tools:\n"
+                "1. Call `inspect_tenant_drift_and_events` to verify drift metrics and confirm unverified cancellations were excluded.\n"
+                "2. Call `train_evaluate_and_audit_candidate` to evaluate the candidate update and check the PolicyAuditor gate.\n"
+                "3. Write a concise 2-sentence recommendation citing the exact holdout metrics and whether the PolicyAuditor gate passed."
             )
             resp = client.models.generate_content(
                 model=model_name,
@@ -106,9 +111,8 @@ def run_tool_calling_research_cycle(store: FirestoreECAStore, tenant_id: str) ->
             )
             agent_summary = (resp.text or "").strip()
         except Exception as exc:
-            agent_summary = f"Tool-orchestrator fallback triggered ({type(exc).__name__}); deterministic PolicyAuditor gate completed."
+            agent_summary = f"Tool-orchestrator fallback ({type(exc).__name__}); deterministic PolicyAuditor check completed."
 
-    # Deterministic guarantee: if the LLM skipped step 2, run it directly so PolicyAuditor always executes
     if "cycle" not in captured:
         train_evaluate_and_audit_candidate(tenant_id)
 
@@ -116,5 +120,6 @@ def run_tool_calling_research_cycle(store: FirestoreECAStore, tenant_id: str) ->
     if agent_summary:
         result["research_agent_summary"] = agent_summary
     result["research_agent_model"] = model_name
+    result["research_agent_tier"] = "safe-act-agent (isolated Tier-1)"
     result["agent_tool_trace"] = tool_trace
     return result
