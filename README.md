@@ -3,12 +3,18 @@
 [![Live Judge Console](<https://img.shields.io/badge/Live_Console-Google_Cloud_Run_(asia--south1)-059669?style=for-the-badge>)](https://safe-act-dashboard-6nrb2zzg4a-el.a.run.app) [![Zero-Trust Private Tiers](https://img.shields.io/badge/Private_Tiers-OIDC_%7C_HTTP_403_Unauth-be123c?style=for-the-badge)](#zero-trust-cloud-run-architecture) [![Security Invariants](https://img.shields.io/badge/Pytest_Invariants-7%2F7_Passing-0f172a?style=for-the-badge)](#verify-in-30-seconds) [![Payment Rail](https://img.shields.io/badge/Payment_Rail-PayPal_Sandbox_v2-1d4ed8?style=for-the-badge)](#live-verified-paypal-sandbox-flows) [![Auditable Logs](https://img.shields.io/badge/Raw_Audit_Logs-1%2C750%2B_JSONL_Trials-d97706?style=for-the-badge)](#empirical-evaluation-auditable-raw-logs-in-results)
 
 ---
+| Resource | Link / Details |
+|---|---|
+| **Live Demo (3:45 mins)** | [Watch Live Demo](https://youtu.be/SC6tOe68gUY) |
+| **Detailed Explanation (2:30 mins)** | [Watch Detailed Explanation](https://www.youtube.com/watch?v=lTfW06LZR8s) |
+| **Live App on Cloud** | [Live App](https://safe-act-dashboard-6nrb2zzg4a-el.a.run.app) |
+---
 
 ## 1. The Problem & Why It Matters Right Now
 
 AI models like Gemini Flash-Lite can already triage e-commerce orders in \~0.55 seconds—**reasoning speed is no longer what blocks autonomous commerce. Execution trust is.**
 
-Merchants still refuse to let AI agents touch real payment rails because **prompt guardrails only protect the planning step ($T_1$–$T_2$), whereas financial damage happens in the gap between approval ($T_2$) and external settlement ($T_3$):**
+Merchants still refuse to let AI agents touch real payment rails because **prompt guardrails only protect the planning step ($T_1$ – $T_2$), whereas financial damage happens in the gap between approval ($T_2$) and external settlement ($T_3$):**
 
 1. **Mid-Flight State Drift:** An AI agent approves capturing a PayPal hold; two seconds later—before settlement finishes—the shopper clicks **Cancel Order**. Without an execution-time atomic lock, the stale capture still charges a cancelled order.
 2. **Parallel Retries & Semantic Replay:** Slow networks trigger duplicate tool calls, or a freshly minted capability (`jti_2`) slips past single-use token caches and double-bills the customer.
