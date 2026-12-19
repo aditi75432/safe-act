@@ -74,7 +74,7 @@ Open the public, zero-login console at **<https://safe-act-dashboard-6nrb2zzg4a-
 
 Safe-Act runs across **three decoupled Google Cloud Run microservices** in `asia-south1`, governed by **four least-privilege IAM service accounts** (`safe-act-dashboard-sa`, `safe-act-control-sa`, `safe-act-agent-sa`, `safe-act-pubsub-sa`).
 
-![Safe-Act Zero-Trust Cloud Run Architecture](docs/diagrams/fig_system_architecture.png)
+<img width="2688" height="1512" alt="fig_system_architecture" src="https://github.com/user-attachments/assets/c1c9322c-bb33-470a-9cd4-c9362b25a3c0" />
 
 ### Service & Secret Isolation Matrix
 
@@ -96,7 +96,8 @@ Safe-Act runs across **three decoupled Google Cloud Run microservices** in `asia
 
 ## End-to-End Settlement (Loop A) & Safe Adaptation (Loop B)
 
-![Safe-Act End-to-End Event-Driven Settlement and Safe Adaptation Lifecycle](docs/diagrams/fig_working_lifecycle.png)
+<img width="2688" height="1512" alt="fig_working_lifecycle" src="https://github.com/user-attachments/assets/71a1b0f7-f257-415f-ae1b-f4c0e2f8f156" />
+
 
 ```mermaid
 sequenceDiagram
