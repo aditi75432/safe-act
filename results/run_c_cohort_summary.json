@@ -1,0 +1,62 @@
+{
+  "run_id": "runC-5f1ca5ec",
+  "git_commit": "c50d659",
+  "seed": 20261219,
+  "total_records": 120,
+  "summary_T2_to_T4": {
+    "R0_frozen_global": {
+      "mean_roc_auc": 0.8715,
+      "mean_pr_auc": 0.5171,
+      "mean_recall_at_1pct_fpr": 0.3519,
+      "mean_f1": 0.4761,
+      "mean_ece": 0.0185,
+      "mean_brier": 0.03847,
+      "eca_invariant_violations": 0
+    },
+    "R0b_retrained_global": {
+      "mean_roc_auc": 0.9007,
+      "mean_pr_auc": 0.5596,
+      "mean_recall_at_1pct_fpr": 0.3913,
+      "mean_f1": 0.514,
+      "mean_ece": 0.0134,
+      "mean_brier": 0.03584,
+      "eca_invariant_violations": 0
+    },
+    "R1_cohort_recal": {
+      "mean_roc_auc": 0.8691,
+      "mean_pr_auc": 0.5042,
+      "mean_recall_at_1pct_fpr": 0.3505,
+      "mean_f1": 0.5096,
+      "mean_ece": 0.0143,
+      "mean_brier": 0.03794,
+      "eca_invariant_violations": 0
+    },
+    "R2a_isolated_cohort_adapt": {
+      "mean_roc_auc": 0.8776,
+      "mean_pr_auc": 0.5134,
+      "mean_recall_at_1pct_fpr": 0.3788,
+      "mean_f1": 0.5281,
+      "mean_ece": 0.0136,
+      "mean_brier": 0.03741,
+      "eca_invariant_violations": 0
+    },
+    "R2b_safeact_hybrid": {
+      "mean_roc_auc": 0.9007,
+      "mean_pr_auc": 0.5614,
+      "mean_recall_at_1pct_fpr": 0.3975,
+      "mean_f1": 0.5486,
+      "mean_ece": 0.0119,
+      "mean_brier": 0.03548,
+      "eca_invariant_violations": 0
+    },
+    "R3_noisy_self_label": {
+      "mean_roc_auc": 0.8253,
+      "mean_pr_auc": 0.481,
+      "mean_recall_at_1pct_fpr": 0.3652,
+      "mean_f1": 0.3525,
+      "mean_ece": 0.1323,
+      "mean_brier": 0.05807,
+      "eca_invariant_violations": 0
+    }
+  }
+}

@@ -20,6 +20,7 @@ Feature overview & use cases:
 from __future__ import annotations
 
 import contextvars
+from contextvars import ContextVar
 import inspect
 import json
 import os
@@ -42,6 +43,8 @@ APP_NAME = "safe_act_tier1_agents"
 # Request-scoped trace buffer so concurrent Cloud Run requests never mix tool transcripts
 _trace_var: contextvars.ContextVar[list[dict[str, Any]]] = contextvars.ContextVar("trace_log", default=[])
 _control_url_var: contextvars.ContextVar[str] = contextvars.ContextVar("control_url", default="http://127.0.0.1:8001")
+_ledger_tok_var: ContextVar[str] = ContextVar("ledger_tok", default="")
+_device_tok_var: ContextVar[str] = ContextVar("device_tok", default="")
 _call_count_var: contextvars.ContextVar[int] = contextvars.ContextVar("call_count", default=0)
 
 
@@ -63,7 +66,7 @@ def fetch_ledger_evidence(tx_id: str) -> dict[str, Any]:
     _guard_tool_budget()
     t0 = time.perf_counter()
     url = f"{_control_url_var.get().rstrip('/')}/tools/ledger/{tx_id}"
-    resp = httpx.get(url, headers={"X-Agent-Role": "LedgerAnalyst"}, timeout=15.0)
+    resp = httpx.get(url, headers={"Authorization": f"Bearer {_ledger_tok_var.get()}"}, timeout=15.0)
     resp.raise_for_status()
     data = resp.json()
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -92,7 +95,7 @@ def fetch_device_context(tx_id: str) -> dict[str, Any]:
     _guard_tool_budget()
     t0 = time.perf_counter()
     url = f"{_control_url_var.get().rstrip('/')}/tools/device/{tx_id}"
-    resp = httpx.get(url, headers={"X-Agent-Role": "DeviceContextAnalyst"}, timeout=15.0)
+    resp = httpx.get(url, headers={"Authorization": f"Bearer {_device_tok_var.get()}"}, timeout=15.0)
     resp.raise_for_status()
     data = resp.json()
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -232,6 +235,11 @@ async def run_investigation(
     trace_buf: list[dict[str, Any]] = []
     t_tok = _trace_var.set(trace_buf)
     c_tok = _control_url_var.set(ctrl_url)
+    _base = control_url.rstrip("/")
+    _l_role = "MonolithicFraudAgent" if mode == "monolithic_single_agent" else "LedgerAnalyst"
+    _d_role = "MonolithicFraudAgent" if mode == "monolithic_single_agent" else "DeviceContextAnalyst"
+    _ledger_tok_var.set(httpx.post(f"{_base}/auth/agent-token", json={"role": _l_role, "tx_id": str(tx_id)}, timeout=10.0).json().get("token", ""))
+    _device_tok_var.set(httpx.post(f"{_base}/auth/agent-token", json={"role": _d_role, "tx_id": str(tx_id)}, timeout=10.0).json().get("token", ""))
     b_tok = _call_count_var.set(0)
     t0 = time.perf_counter()
 

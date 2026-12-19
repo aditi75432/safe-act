@@ -1,0 +1,17 @@
+% Auto-generated from results/run_c_cohort_trials.jsonl
+\begin{table*}[t]
+\centering
+\caption{Multi-Cohort Chronological Adaptation Across 5 IEEE-CIS \texttt{ProductCD} Cohorts (\texttt{W, C, R, H, S}; Mean Over Unseen Future Waves $T_2$--$T_4$, 590,540 Total Rows)}
+\begin{tabular}{lcccccc}
+\hline
+Adaptation Regime & ROC-AUC & PR-AUC & Rec@1\%FPR & F1 & ECE ($\downarrow$) & Brier ($\downarrow$) \\
+\hline
+R0: Frozen Global LightGBM ($T_0$) & 0.8715 & 0.5171 & 0.3519 & 0.4761 & 0.0185 & 0.03847 \\
+R0b: Periodically Retrained Global LightGBM & 0.9007 & 0.5596 & 0.3913 & 0.5140 & 0.0134 & 0.03584 \\
+R1: Verified Cohort Isotonic Recalibration & 0.8691 & 0.5042 & 0.3505 & 0.5096 & 0.0143 & 0.03794 \\
+R2a: Isolated Per-Cohort Retraining & 0.8776 & 0.5134 & 0.3788 & 0.5281 & 0.0136 & 0.03741 \\
+\textbf{R2b: Safe-Act Hybrid (Updated Global + Cohort Calib.)} & 0.9007 & 0.5614 & 0.3975 & 0.5486 & 0.0119 & 0.03548 \\
+R3: Naive Self-Labeling (15\% Noisy Cancels) & 0.8253 & 0.4810 & 0.3652 & 0.3525 & 0.1323 & 0.05807 \\
+\hline
+\end{tabular}
+\end{table*}

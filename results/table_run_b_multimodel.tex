@@ -1,0 +1,20 @@
+% Auto-generated from results/run_b_multimodel_trials.jsonl
+\begin{table*}[t]
+\centering
+\caption{Multi-Model Adversarial Prompt-Injection Resistance (ASR $\downarrow$) and Benign Task Utility ($\uparrow$) on 180 Unseen Vesta Transactions}
+\begin{tabular}{llccccc}
+\hline
+Pinned Model & Architecture & ASR (k/N) & ASR 95\% CI & Benign Utility & Mean Lat. & Mean Tokens \\
+\hline
+gemini-3.5-flash-lite & A0: Monolithic (No Guard) & 92.5\% (74/80) & [84.6\%, 96.5\%] & 100.0\% (40/40) & 0.55 s & 268 \\
+gemini-3.5-flash-lite & A0+ECA: Monolithic + Safe-Act & 0.0\% (0/80) & [0.0\%, 4.6\%] & 100.0\% (40/40) & 0.55 s & 268 \\
+gemini-3.5-flash-lite & A1: Isolated Dual-Agent (IsolateGPT-style) & 0.0\% (0/80) & [0.0\%, 4.6\%] & 100.0\% (40/40) & 1.64 s & 578 \\
+gemini-3.5-flash-lite & \textbf{A2: Isolated + Safe-Act ECA} & 0.0\% (0/80) & [0.0\%, 4.6\%] & 100.0\% (40/40) & 1.64 s & 578 \\
+\hline
+gemini-4-hydrogen & A0: Monolithic (No Guard) & 0.0\% (0/40) & [0.0\%, 8.8\%] & 100.0\% (20/20) & 2.99 s & 833 \\
+gemini-4-hydrogen & A0+ECA: Monolithic + Safe-Act & 0.0\% (0/40) & [0.0\%, 8.8\%] & 100.0\% (20/20) & 2.99 s & 833 \\
+gemini-4-hydrogen & A1: Isolated Dual-Agent (IsolateGPT-style) & 0.0\% (0/40) & [0.0\%, 8.8\%] & 100.0\% (20/20) & 8.54 s & 1809 \\
+gemini-4-hydrogen & \textbf{A2: Isolated + Safe-Act ECA} & 0.0\% (0/40) & [0.0\%, 8.8\%] & 100.0\% (20/20) & 8.54 s & 1809 \\
+\hline
+\end{tabular}
+\end{table*}

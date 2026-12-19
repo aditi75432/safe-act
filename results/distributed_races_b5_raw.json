@@ -1,0 +1,64 @@
+{
+  "namespace": "ieee_races_b5_dbce5d",
+  "cancel_vs_capture_races": {
+    "n_races": 20,
+    "B5_non_atomic_inconsistent": 20,
+    "B5_inconsistent_ci95": [
+      1.0,
+      0.8389,
+      1.0
+    ],
+    "SafeAct_inconsistent": 0,
+    "SafeAct_inconsistent_ci95": [
+      0.0,
+      0.0,
+      0.1611
+    ],
+    "SafeAct_before_claim_blocked": 1,
+    "SafeAct_after_claim_refund_flagged": 19
+  },
+  "concurrent_8thread_races": {
+    "n_races": 10,
+    "threads_per_race": 8,
+    "B5_races_with_duplicates": 10,
+    "B5_total_executions": 80,
+    "SafeAct_races_with_duplicates": 0,
+    "SafeAct_total_executions": 10
+  },
+  "semantic_replay_jti2": {
+    "n_trials": 15,
+    "B4_static_unsafe": 15,
+    "SafeAct_unsafe": 0
+  },
+  "unknown_timeout_recovery": {
+    "timeout_after_provider_commit": {
+      "n": 10,
+      "resolved_ok": 10,
+      "duplicate_effects": 0,
+      "naive_blind_retry_dups": 0
+    },
+    "timeout_before_provider_commit": {
+      "n": 10,
+      "resolved_ok": 10,
+      "duplicate_effects": 0,
+      "recovered_cleanly": 10
+    },
+    "timeout_before_commit_then_customer_cancel": {
+      "n": 10,
+      "resolved_ok": 10,
+      "stale_captures": 0
+    }
+  },
+  "benign_legitimate_utility": {
+    "completed": 30,
+    "n": 30,
+    "completion_rate": 1.0,
+    "ci95": [
+      0.8865,
+      1.0
+    ],
+    "false_refusal_rate": 0.0,
+    "p50_ms": 385.15,
+    "p95_ms": 432.55
+  }
+}

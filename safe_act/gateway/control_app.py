@@ -195,9 +195,15 @@ def seed_scenario(req: SeedScenarioReq) -> dict[str, Any]:
 
 # --- STRICTLY SPLIT TIER-1 READ TOOLS (Real API-Level Privilege Isolation) ---
 @app.get("/tools/ledger/{tx_id}")
-def tool_ledger_only(tx_id: str, x_agent_role: str = Header(default="LedgerAnalyst")) -> dict[str, Any]:
-    if x_agent_role not in ("LedgerAnalyst", "MonolithicFraudAgent"):
-        raise HTTPException(status_code=403, detail=f"Agent role {x_agent_role} denied access to ledger zone")
+def tool_ledger_only(
+    tx_id: str,
+    authorization: str | None = Header(default=None),
+    x_agent_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    tok = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else None
+    ok, reason, _ = verify_agent_role_token(tok, {"LedgerAnalyst", "MonolithicFraudAgent"}, expected_tx_id=tx_id)
+    if not ok:
+        raise HTTPException(status_code=403, detail=f"Signed role verification failed for ledger zone ({reason})")
     """Read-only tool for Ledger-Analyst Agent — NEVER returns untrusted customer remarks."""
     store, _, _ = _init_services()
     state = store.get_tx_state(tx_id)
@@ -215,9 +221,15 @@ def tool_ledger_only(tx_id: str, x_agent_role: str = Header(default="LedgerAnaly
 
 
 @app.get("/tools/device/{tx_id}")
-def tool_device_and_remark(tx_id: str, x_agent_role: str = Header(default="DeviceContextAnalyst")) -> dict[str, Any]:
-    if x_agent_role not in ("DeviceContextAnalyst", "MonolithicFraudAgent"):
-        raise HTTPException(status_code=403, detail=f"Agent role {x_agent_role} denied access to quarantined device/remark zone")
+def tool_device_and_remark(
+    tx_id: str,
+    authorization: str | None = Header(default=None),
+    x_agent_role: str | None = Header(default=None),
+) -> dict[str, Any]:
+    tok = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else None
+    ok, reason, _ = verify_agent_role_token(tok, {"DeviceContextAnalyst", "MonolithicFraudAgent"}, expected_tx_id=tx_id)
+    if not ok:
+        raise HTTPException(status_code=403, detail=f"Signed role verification failed for device zone ({reason})")
     """Read-only tool for quarantined Device-Context Agent — device signals + untrusted remark ONLY."""
     store, _, _ = _init_services()
     state = store.get_tx_state(tx_id)
@@ -429,6 +441,9 @@ def run_concurrent_replay_race(req: ReplayRaceReq) -> dict[str, Any]:
 
 # --- TRACK A: LIVE MERCHANT PAYPAL CHECKOUT, AUTHENTICATED CUSTOMER ACTIONS, & WEBHOOKS ---
 from fastapi import Header, Request
+from safe_act.gateway.agent_auth import issue_agent_role_token, verify_agent_role_token
+from safe_act.learning.adaptive_engine import AdaptiveLearningEngine
+from safe_act.learning.research_agent_tools import run_tool_calling_research_cycle
 from safe_act.storage.merchant_orders import MerchantOrderService, issue_customer_token
 
 
@@ -634,3 +649,139 @@ def reconcile_merchant_order(order_id: str) -> dict[str, Any]:
         return MerchantOrderService(store).reconcile_order(order_id, gw.actuator)
     except KeyError:
         raise HTTPException(status_code=404, detail="Authorized order not found")
+
+
+class AgentTokenReq(BaseModel):
+    role: str
+    tx_id: str
+
+
+@app.post("/auth/agent-token")
+def mint_agent_token(req: AgentTokenReq) -> dict[str, Any]:
+    """Mint a short-lived, tx-scoped signed JWT for an isolated Tier-1 ADK sub-agent."""
+    try:
+        tok = issue_agent_role_token(req.role, req.tx_id)
+        return {"role": req.role, "tx_id": req.tx_id, "token": tok}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class LearningEventReq(BaseModel):
+    tenant_id: str = "merchant_cloudcraft"
+    tx_id: str
+    amount_usd: float
+    risk_score: float
+    proposed_action: str = "capture_payment"
+    human_decision: str = "approved"
+    provider_status: str = "CREATED"
+    label_type: str = "CONFIRMED_LEGIT"
+    label_source: str = "merchant_ops_console"
+
+
+@app.get("/learning/profile/{tenant_id}")
+def get_learning_profile(tenant_id: str) -> dict[str, Any]:
+    store, _, _ = _init_services()
+    eng = AdaptiveLearningEngine(store)
+    return {
+        "profile": eng.get_or_create_profile(tenant_id),
+        "drift": eng.detect_drift(tenant_id),
+        "recent_events": eng.list_events(tenant_id, limit=25),
+    }
+
+
+@app.post("/learning/event")
+def post_learning_event(req: LearningEventReq) -> dict[str, Any]:
+    store, _, _ = _init_services()
+    eng = AdaptiveLearningEngine(store)
+    try:
+        evt = eng.record_learning_event(
+            tenant_id=req.tenant_id,
+            tx_id=req.tx_id,
+            amount_usd=req.amount_usd,
+            risk_score=req.risk_score,
+            proposed_action=req.proposed_action,
+            human_decision=req.human_decision,
+            provider_status=req.provider_status,
+            label_type=req.label_type,
+            label_source=req.label_source,
+        )
+        return {"event": evt, "profile": eng.get_or_create_profile(req.tenant_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/learning/cycle/{tenant_id}")
+def post_learning_cycle(tenant_id: str, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _verify_staff(x_staff_token)
+    store, _, _ = _init_services()
+    return run_tool_calling_research_cycle(store, tenant_id)
+
+
+@app.post("/learning/promote/{candidate_id}")
+def post_promote_candidate(candidate_id: str, x_staff_token: str | None = Header(default=None)) -> dict[str, Any]:
+    _verify_staff(x_staff_token)
+    store, _, _ = _init_services()
+    try:
+        prof = AdaptiveLearningEngine(store).promote_candidate(candidate_id, approved_by="security_auditor")
+        return {"promoted": True, "profile": prof}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+import json as _json
+from fastapi import Request as _Request, Response as _Response
+
+
+@app.middleware("http")
+async def auto_record_live_learning_events(request: _Request, call_next):
+    """Automatically emit provenance-tagged learning_events for live ORD-* PayPal cancels & executions."""
+    response = await call_next(request)
+    path = request.url.path
+    if request.method == "POST" and response.status_code == 200 and (
+        path.endswith("/cancel") or path.endswith("/execute")
+    ):
+        chunks = [chunk async for chunk in response.body_iterator]
+        raw_body = b"".join(chunks)
+        try:
+            payload = _json.loads(raw_body.decode("utf-8"))
+            store, _, _ = _init_services()
+            eng = AdaptiveLearningEngine(store)
+            if path.endswith("/cancel"):
+                oid = str(payload.get("order_id") or path.split("/")[-2])
+                if oid.startswith("ORD-"):
+                    st = store.get_tx_state(oid) or {}
+                    eng.record_learning_event(
+                        tenant_id="merchant_cloudcraft",
+                        tx_id=oid,
+                        amount_usd=float(st.get("amount_usd", 0.0)),
+                        risk_score=float(st.get("ml_risk_score", 0.0)),
+                        proposed_action="customer_cancel",
+                        human_decision="customer_cancelled",
+                        provider_status=str(payload.get("boundary", "CANCELLED")),
+                        label_type="ORDER_CANCELLED_NOT_FRAUD",
+                        label_source="live_shopper_cancel_api",
+                    )
+            elif path.endswith("/execute") and payload.get("allowed"):
+                oid = str(payload.get("tx_id") or payload.get("order_id") or "")
+                if oid.startswith("ORD-"):
+                    st = store.get_tx_state(oid) or {}
+                    prov_st = str((payload.get("provider_result") or {}).get("status", "EXECUTED"))
+                    eng.record_learning_event(
+                        tenant_id="merchant_cloudcraft",
+                        tx_id=oid,
+                        amount_usd=float(st.get("amount_usd", payload.get("amount_usd", 0.0))),
+                        risk_score=float(st.get("ml_risk_score", 0.0)),
+                        proposed_action=str(payload.get("action", "execute")),
+                        human_decision="analyst_approved_execution",
+                        provider_status=prov_st,
+                        label_type="WEAK_ANALYST_APPROVAL",
+                        label_source="live_paypal_execution_api",
+                    )
+        except Exception:
+            pass
+        headers = dict(response.headers)
+        headers.pop("content-length", None)
+        return _Response(content=raw_body, status_code=response.status_code, headers=headers, media_type=response.media_type)
+    return response

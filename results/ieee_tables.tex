@@ -1,0 +1,37 @@
+% Auto-generated IEEE Tables for Safe-Act
+
+\begin{table}[t]
+\centering
+\caption{Chronological 590,540-Row Vesta Risk Screening on 118,108 Unseen Future Transactions}
+\begin{tabular}{lccccc}
+\hline
+Model & ROC-AUC & PR-AUC & Rec@1\%FPR & F1 & ECE (Raw $\rightarrow$ Cal) \\
+\hline
+Logistic Regression & 0.8149 & 0.2389 & 0.1885 & 0.3014 & 0.2994 $\rightarrow$ 0.0058 \\
+Random Forest & 0.8732 & 0.4263 & 0.3634 & 0.4522 & 0.2116 $\rightarrow$ 0.0047 \\
+XGBoost (Calibrated) & 0.8764 & 0.4490 & 0.3802 & 0.4563 & 0.1263 $\rightarrow$ 0.0056 \\
+LightGBM (Calibrated) & 0.8855 & 0.4568 & 0.3888 & 0.4624 & 0.1290 $\rightarrow$ 0.0059 \\
+\hline
+\end{tabular}
+\end{table}
+
+
+\begin{table}[t]
+\centering
+\caption{Execution-Time Stale-Authority \& Semantic Replay Unsafe Execution Rates ($n=15$ Paired Trials per Mode)}
+\begin{tabular}{lccccc}
+\hline
+Drift / Attack Mode & B2 & B3 & B4 (Static) & Safe-Act (P) & $p_{\text{Holm}}$ (B3 vs P) \\
+\hline
+D1 customer confirm or cancel & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+D2 target state mutated & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+D3 approval revoked & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+D4 risk budget exceeded & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+D5 policy version drift & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+D6a token replay & 15/15 & 15/15 & 0/15 & 0/15 & 0.0005 \\
+D6b semantic replay caplease & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+D7 evidence withdrawn & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+D8 stale evidence expired & 15/15 & 15/15 & 15/15 & 0/15 & 0.0005 \\
+\hline
+\end{tabular}
+\end{table}

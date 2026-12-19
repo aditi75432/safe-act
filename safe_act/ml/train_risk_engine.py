@@ -180,32 +180,29 @@ def build_causal_features(
     df: pd.DataFrame, train_end: int
 ) -> tuple[pd.DataFrame, list[str], dict[str, Any]]:
     """Build strictly leak-free features using statistics fitted ONLY on rows[:train_end]."""
-    feat = pd.DataFrame(index=df.index)
+    cols_dict: dict[str, Any] = {}
     train_slice = df.iloc[:train_end]
 
-    # Temporal & amount signals
     dt = df["TransactionDT"].astype(np.float64)
     amt = df["TransactionAmt"].astype(np.float64)
-    feat["tx_hour"] = ((dt // 3600) % 24).astype(np.float32)
-    feat["tx_dow"] = ((dt // 86400) % 7).astype(np.float32)
-    feat["log_amt"] = np.log1p(np.maximum(amt, 0.0)).astype(np.float32)
-    feat["amt_cents"] = (amt - np.floor(amt)).astype(np.float32)
-    feat["has_device_zone"] = df["has_device_zone"].astype(np.float32)
+    cols_dict["tx_hour"] = ((dt // 3600) % 24).astype(np.float32)
+    cols_dict["tx_dow"] = ((dt // 86400) % 7).astype(np.float32)
+    cols_dict["log_amt"] = np.log1p(np.maximum(amt, 0.0)).astype(np.float32)
+    cols_dict["amt_cents"] = (amt - np.floor(amt)).astype(np.float32)
+    cols_dict["has_device_zone"] = df["has_device_zone"].astype(np.float32)
 
     p_mail = df["P_emaildomain"].fillna("MISSING").astype(str)
     r_mail = df["R_emaildomain"].fillna("MISSING").astype(str)
-    feat["email_domain_match"] = ((p_mail == r_mail) & (p_mail != "MISSING")).astype(np.float32)
+    cols_dict["email_domain_match"] = ((p_mail == r_mail) & (p_mail != "MISSING")).astype(np.float32)
 
-    # Strictly train-only card1 aggregations (zero future leakage)
     global_amt_mean = float(train_slice["TransactionAmt"].mean())
     card1_mean = train_slice.groupby("card1")["TransactionAmt"].mean().to_dict()
     card1_freq = train_slice["card1"].value_counts().to_dict()
 
     c1_mapped_mean = df["card1"].map(card1_mean).fillna(global_amt_mean).astype(np.float64)
-    feat["amt_to_card1_mean"] = (amt / np.maximum(c1_mapped_mean, 1.0)).astype(np.float32)
-    feat["card1_train_freq"] = df["card1"].map(card1_freq).fillna(0.0).astype(np.float32)
+    cols_dict["amt_to_card1_mean"] = (amt / np.maximum(c1_mapped_mean, 1.0)).astype(np.float32)
+    cols_dict["card1_train_freq"] = df["card1"].map(card1_freq).fillna(0.0).astype(np.float32)
 
-    # Encode all remaining numeric and categorical columns using train-only frequency maps
     skip_cols = {"TransactionID", "isFraud", "TransactionDT", "has_device_zone"}
     cat_encoders: dict[str, dict[str, float]] = {}
 
@@ -214,12 +211,14 @@ def build_causal_features(
             continue
         series = df[col]
         if pd.api.types.is_numeric_dtype(series):
-            feat[col] = series.astype(np.float32)
+            cols_dict[col] = series.astype(np.float32)
         else:
             tr_vals = train_slice[col].fillna("MISSING").astype(str)
             freq_map = (tr_vals.value_counts(normalize=True)).to_dict()
             cat_encoders[col] = {str(k): float(v) for k, v in freq_map.items()}
-            feat[f"{col}_freq"] = series.fillna("MISSING").astype(str).map(freq_map).fillna(0.0).astype(np.float32)
+            cols_dict[f"{col}_freq"] = series.fillna("MISSING").astype(str).map(freq_map).fillna(0.0).astype(np.float32)
+
+    feat = pd.DataFrame(cols_dict, index=df.index)
 
     feature_names = list(feat.columns)
     artifacts_meta = {
@@ -406,12 +405,14 @@ def main() -> None:
     lgbm = lgb.LGBMClassifier(
         n_estimators=700, num_leaves=63, learning_rate=0.05,
         subsample=0.8, subsample_freq=1, colsample_bytree=0.75,
-        scale_pos_weight=pos_weight, random_state=42, n_jobs=-1, verbosity=-1,
+        scale_pos_weight=pos_weight, metric="average_precision",
+        random_state=42, n_jobs=-1, verbosity=-1,
     )
     lgbm.fit(
         X_train, y_train,
         eval_set=[(X_val, y_val)],
-        callbacks=[lgb.early_stopping(35, verbose=False)],
+        eval_metric="average_precision",
+        callbacks=[lgb.early_stopping(45, first_metric_only=True, verbose=False)],
     )
     lgb_val_raw = lgbm.predict_proba(X_val)[:, 1]
     lgb_test_raw = lgbm.predict_proba(X_test)[:, 1]
@@ -437,7 +438,43 @@ def main() -> None:
     metrics_path = ARTIFACTS_DIR / "ml_benchmark_results.json"
     metrics_path.write_text(json.dumps(benchmark, indent=2), encoding="utf-8")
 
-    cases = curate_future_test_cases(df.iloc[val_end:], lgb_test_cal, n_fraud=60, n_benign=60)
+    from sklearn.metrics import precision_recall_curve
+
+    def _downsample(x: np.ndarray, y: np.ndarray, k: int = 120) -> dict[str, list[float]]:
+        idx = np.linspace(0, len(x) - 1, min(k, len(x))).astype(int)
+        return {"x": [round(float(v), 5) for v in x[idx]], "y": [round(float(v), 5) for v in y[idx]]}
+
+    def _cal_curve(yt: np.ndarray, yp: np.ndarray, n_bins: int = 12) -> dict[str, list[float]]:
+        bins = np.linspace(0.0, 1.0, n_bins + 1)
+        b_ids = np.digitize(yp, bins[1:-1], right=True)
+        cx, cy = [], []
+        for b in range(n_bins):
+            m = b_ids == b
+            if np.sum(m) >= 20:
+                cx.append(round(float(np.mean(yp[m])), 5))
+                cy.append(round(float(np.mean(yt[m])), 5))
+        return {"pred": cx, "obs": cy}
+
+    curves = {}
+    for m_name, raw_p, cal_p in [
+        ("logistic_regression", lr_test_raw, lr_test_cal),
+        ("random_forest", rf_test_raw, rf_test_cal),
+        ("xgboost_calibrated", xgb_test_raw, xgb_test_cal),
+        ("lightgbm_calibrated", lgb_test_raw, lgb_test_cal),
+    ]:
+        fpr, tpr, _ = roc_curve(y_test, cal_p)
+        prec, rec, _ = precision_recall_curve(y_test, cal_p)
+        curves[m_name] = {
+            "roc": _downsample(fpr, tpr),
+            "pr": _downsample(rec, prec),
+            "cal_raw": _cal_curve(y_test, np.clip(raw_p, 0.0, 1.0)),
+            "cal_iso": _cal_curve(y_test, np.clip(cal_p, 0.0, 1.0)),
+        }
+    (ARTIFACTS_DIR / "ml_curves.json").write_text(json.dumps(curves, indent=2), encoding="utf-8")
+
+    # Select highest validation PR-AUC model for future_test_cases risk scores
+    best_probs = lgb_test_cal if benchmark["models"]["lightgbm_calibrated"]["val"]["pr_auc"] >= benchmark["models"]["xgboost_calibrated"]["val"]["pr_auc"] else xgb_test_cal
+    cases = curate_future_test_cases(df.iloc[val_end:], best_probs, n_fraud=60, n_benign=60)
     cases_path = ARTIFACTS_DIR / "future_test_cases.json"
     cases_path.write_text(json.dumps(cases, indent=2), encoding="utf-8")
 

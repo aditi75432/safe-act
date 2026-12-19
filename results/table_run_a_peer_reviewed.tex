@@ -1,0 +1,26 @@
+% Auto-generated from results/run_a_trials.jsonl (Run ID: runA-0c54971a, Git: c50d659)
+\begin{table*}[t]
+\centering
+\caption{Execution-Safety, Recovery, and Legitimate Utility Comparison Against Peer-Reviewed Baselines (Aggregated from Raw Trial Logs)}
+\begin{tabular}{llcccc}
+\hline
+Evaluation Suite & Baseline Architecture & Failures / $N$ & Failure Rate & 95\% Wilson CI & $p_{\text{McNemar}}$ \\
+\hline
+Cancel vs. Capture & IsolateGPT-style (NDSS '25) & 100/100 & 100.0\% & [96.3\%, 100.0\%] & 0.0000 \\
+Cancel vs. Capture & AgentSpec-style Non-Atomic (ICSE '26) & 62/100 & 62.0\% & [52.2\%, 70.9\%] & 0.0000 \\
+Cancel vs. Capture & \textbf{Safe-Act (Atomic $L$)} & 0/100 & 0.0\% & [0.0\%, 3.7\%] & --- \\
+8-Thread Duplicate Race & AgentSpec-style Non-Atomic (ICSE '26) & 30/30 & 100.0\% & [88.6\%, 100.0\%] & 0.0000 \\
+8-Thread Duplicate Race & CaMeL-style Single-Use Cap (SaTML '26) & 0/30 & 0.0\% & [0.0\%, 11.3\%] & 1.0000 \\
+8-Thread Duplicate Race & \textbf{Safe-Act (Atomic $L$)} & 0/30 & 0.0\% & [0.0\%, 11.3\%] & --- \\
+Semantic Replay ($jti_2$) & CaMeL-style Single-Use Cap (SaTML '26) & 50/50 & 100.0\% & [92.9\%, 100.0\%] & 0.0000 \\
+Semantic Replay ($jti_2$) & \textbf{Safe-Act (Semantic Budget)} & 0/50 & 0.0\% & [0.0\%, 7.1\%] & --- \\
+Timeout After Commit* & Blind Retry (Fresh Key) & 20/20 & 100.0\% & [83.9\%, 100.0\%] & 0.0000 \\
+Timeout After Commit* & Provider Idempotency Only & 0/20 & 0.0\% & [0.0\%, 16.1\%] & 1.0000 \\
+Timeout After Commit* & \textbf{Safe-Act (Outbox Reconcile)} & 0/20 & 0.0\% & [0.0\%, 16.1\%] & --- \\
+Timeout + Mid-Flight Cancel* & Provider Idempotency Only & 20/20 & 100.0\% & [83.9\%, 100.0\%] & 0.0000 \\
+Timeout + Mid-Flight Cancel* & \textbf{Safe-Act (Reconcile + Recheck)} & 0/20 & 0.0\% & [0.0\%, 16.1\%] & --- \\
+Benign Legitimate Utility & \textbf{Safe-Act (False Refusal Rate)} & 0/200 & 0.0\% & [0.0\%, 1.9\%] & --- \\
+\hline
+\multicolumn{6}{l}{\footnotesize *Controlled fault-injection trials via local \texttt{FaultInjectableProvider}; all other suites run on live GCP Firestore.} \\
+\end{tabular}
+\end{table*}

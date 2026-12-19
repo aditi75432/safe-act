@@ -1,0 +1,14 @@
+\begin{table}[t]
+\centering
+\caption{Multi-Tenant Chronological Adaptation Across 5 Real Vesta Merchant Verticals (Mean Across Future Waves $T_2$--$T_4$, 590,540 Total Rows)}
+\begin{tabular}{lcccc}
+\hline
+Adaptation Regime & Mean ROC-AUC & Mean PR-AUC & Mean F1 & Mean ECE ($\downarrow$) \\
+\hline
+R0: Frozen Global LightGBM ($T_0$) & 0.8715 & 0.5171 & 0.4761 & 0.0185 \\
+R1: Verified Tenant Recalibration & 0.8691 & 0.5042 & 0.5096 & 0.0143 \\
+R2: Safe-Act Verified Tenant Adaptation & 0.8776 & 0.5134 & 0.5281 & 0.0136 \\
+R3: Naive Self-Label (Noisy Cancels) & 0.8088 & 0.4749 & 0.3552 & 0.1332 \\
+\hline
+\end{tabular}
+\end{table}

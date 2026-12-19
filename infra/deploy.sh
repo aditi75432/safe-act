@@ -26,8 +26,8 @@ gcloud run deploy safe-act-control \
   --min-instances 0 \
   --max-instances 3 \
   --timeout 120 \
-  --set-env-vars "SAFE_ACT_ENV=gcp,GCP_PROJECT_ID=${PROJECT_ID},GCP_REGION=${REGION},BQ_DATASET=safe_act,SAFE_ACT_STAFF_PASSCODE=safeact-auditor-2026,SERVICE_MODULE=safe_act.gateway.control_app:app" \
-  --set-secrets "ECA_PRIV_KEY_PEM=eca-ed25519-priv:latest,ECA_PUB_KEY_PEM=eca-ed25519-pub:latest,PAYPAL_CLIENT_ID=paypal-client-id:latest,PAYPAL_CLIENT_SECRET=paypal-secret:latest"
+  --set-env-vars "SAFE_ACT_ENV=gcp,GCP_PROJECT_ID=${PROJECT_ID},GCP_REGION=${REGION},BQ_DATASET=safe_act,SERVICE_MODULE=safe_act.gateway.control_app:app" \
+  --set-secrets "ECA_PRIV_KEY_PEM=eca-ed25519-priv:latest,ECA_PUB_KEY_PEM=eca-ed25519-pub:latest,PAYPAL_CLIENT_ID=paypal-client-id:latest,PAYPAL_CLIENT_SECRET=paypal-secret:latest,SAFE_ACT_STAFF_PASSCODE=safe-act-staff-passcode:latest,GEMINI_API_KEY=gemini-api-key:latest"
 
 CONTROL_URL=$(gcloud run services describe safe-act-control --project "$PROJECT_ID" --region "$REGION" --format="value(status.url)")
 echo "    Control URL: ${CONTROL_URL}"

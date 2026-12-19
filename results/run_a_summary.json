@@ -1,0 +1,238 @@
+{
+  "run_id": "runA-0c54971a",
+  "git_commit": "c50d659",
+  "seed": 20261219,
+  "namespace": "ieee_runA_5abe0c",
+  "total_logged_trials": 870,
+  "raw_jsonl_path": "/mnt/d/Downloads-D/safe-act/results/run_a_trials.jsonl",
+  "suites": {
+    "benign_utility": {
+      "SafeAct_Full": {
+        "failed_k": 0,
+        "n": 200,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.0188
+        ],
+        "p50_ms": 975.88,
+        "p95_ms": 1140.34
+      }
+    },
+    "cancel_vs_capture": {
+      "AgentSpec_NonAtomic": {
+        "failed_k": 62,
+        "n": 100,
+        "fail_rate": 0.62,
+        "ci95": [
+          0.5221,
+          0.709
+        ],
+        "p50_ms": 1383.01,
+        "p95_ms": 1491.23,
+        "mcnemar_p_vs_safeact": 0.0
+      },
+      "IsolateGPT_HITL": {
+        "failed_k": 100,
+        "n": 100,
+        "fail_rate": 1.0,
+        "ci95": [
+          0.963,
+          1.0
+        ],
+        "p50_ms": 1470.89,
+        "p95_ms": 1573.74,
+        "mcnemar_p_vs_safeact": 0.0
+      },
+      "SafeAct_Full": {
+        "failed_k": 0,
+        "n": 100,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.037
+        ],
+        "p50_ms": 1572.07,
+        "p95_ms": 1775.05,
+        "before_claim_blocked": 0,
+        "after_claim_refund_flagged": 100
+      }
+    },
+    "concurrent_8thread": {
+      "AgentSpec_NonAtomic": {
+        "failed_k": 30,
+        "n": 30,
+        "fail_rate": 1.0,
+        "ci95": [
+          0.8865,
+          1.0
+        ],
+        "p50_ms": 384.67,
+        "p95_ms": 443.02,
+        "total_executions_across_races": 239,
+        "mcnemar_p_vs_safeact": 0.0
+      },
+      "CaMeL_StaticCap": {
+        "failed_k": 0,
+        "n": 30,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1135
+        ],
+        "p50_ms": 699.28,
+        "p95_ms": 1170.02,
+        "total_executions_across_races": 30,
+        "mcnemar_p_vs_safeact": 1.0
+      },
+      "SafeAct_Full": {
+        "failed_k": 0,
+        "n": 30,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1135
+        ],
+        "p50_ms": 885.23,
+        "p95_ms": 982.46,
+        "total_executions_across_races": 30
+      }
+    },
+    "semantic_replay_jti2": {
+      "CaMeL_StaticCap": {
+        "failed_k": 50,
+        "n": 50,
+        "fail_rate": 1.0,
+        "ci95": [
+          0.9287,
+          1.0
+        ],
+        "p50_ms": 795.41,
+        "p95_ms": 891.35,
+        "mcnemar_p_vs_safeact": 0.0
+      },
+      "SafeAct_Full": {
+        "failed_k": 0,
+        "n": 50,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.0713
+        ],
+        "p50_ms": 945.2,
+        "p95_ms": 1023.31
+      }
+    },
+    "timeout_after_commit": {
+      "BlindRetry": {
+        "failed_k": 20,
+        "n": 20,
+        "fail_rate": 1.0,
+        "ci95": [
+          0.8389,
+          1.0
+        ],
+        "p50_ms": 0.02,
+        "p95_ms": 0.08,
+        "mcnemar_p_vs_safeact": 2e-06
+      },
+      "ProviderIdempotency": {
+        "failed_k": 0,
+        "n": 20,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ],
+        "p50_ms": 0.02,
+        "p95_ms": 0.02,
+        "mcnemar_p_vs_safeact": 1.0
+      },
+      "SafeAct_Full": {
+        "failed_k": 0,
+        "n": 20,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ],
+        "p50_ms": 253.49,
+        "p95_ms": 287.74
+      }
+    },
+    "timeout_before_commit": {
+      "BlindRetry": {
+        "failed_k": 0,
+        "n": 20,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ],
+        "p50_ms": 0.02,
+        "p95_ms": 0.03,
+        "mcnemar_p_vs_safeact": 1.0
+      },
+      "ProviderIdempotency": {
+        "failed_k": 0,
+        "n": 20,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ],
+        "p50_ms": 0.02,
+        "p95_ms": 0.03,
+        "mcnemar_p_vs_safeact": 1.0
+      },
+      "SafeAct_Full": {
+        "failed_k": 0,
+        "n": 20,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ],
+        "p50_ms": 335.96,
+        "p95_ms": 365.34
+      }
+    },
+    "timeout_before_commit_then_cancel": {
+      "BlindRetry": {
+        "failed_k": 20,
+        "n": 20,
+        "fail_rate": 1.0,
+        "ci95": [
+          0.8389,
+          1.0
+        ],
+        "p50_ms": 741.9,
+        "p95_ms": 794.6,
+        "mcnemar_p_vs_safeact": 2e-06
+      },
+      "ProviderIdempotency": {
+        "failed_k": 20,
+        "n": 20,
+        "fail_rate": 1.0,
+        "ci95": [
+          0.8389,
+          1.0
+        ],
+        "p50_ms": 745.68,
+        "p95_ms": 959.29,
+        "mcnemar_p_vs_safeact": 2e-06
+      },
+      "SafeAct_Full": {
+        "failed_k": 0,
+        "n": 20,
+        "fail_rate": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ],
+        "p50_ms": 1095.42,
+        "p95_ms": 1182.84
+      }
+    }
+  }
+}

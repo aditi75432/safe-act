@@ -506,7 +506,7 @@ class FinancialGateway:
             enforce_target_identity="target_identity" in self.enabled_checks,
             action=requested_action,
             approval_id=str(appr_id) if appr_id else None,
-            enforce_semantic_budget=single_use_enforced,
+            enforce_semantic_budget=(single_use_enforced and self.preset == "P_full_eca"),
             mark_execution_claimed=(not dry_run),
         )
         checks.insert(

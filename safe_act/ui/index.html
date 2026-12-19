@@ -36,8 +36,11 @@
         <button onclick="switchRole('merchant')" id="role-merchant" class="px-3.5 py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition">
           2. Merchant Risk Ops
         </button>
+        <button onclick="switchRole('adapt')" id="role-adapt" class="px-3.5 py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition">
+          3. Adaptive Intelligence
+        </button>
         <button onclick="switchRole('lab')" id="role-lab" class="px-3.5 py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition">
-          3. Security &amp; Research Lab &#128274;
+          4. Security &amp; Research Lab &#128274;
         </button>
       </nav>
     </div>
@@ -236,6 +239,62 @@
   </main>
 
   <!-- ====================================================================== -->
+
+  <!-- ====================================================================== -->
+  <!-- ROLE 3: ADAPTIVE INTELLIGENCE (LOOP B — TENANT LEARNING + ECA GATE)    -->
+  <!-- ====================================================================== -->
+  <main id="view-adapt" class="hidden max-w-7xl mx-auto px-4 mt-6 space-y-5">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div class="lg:col-span-5 card p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <span class="text-xs uppercase tracking-wider text-emerald-400 font-semibold">Tenant Learning Profile (Isolated)</span>
+            <h2 class="text-base font-bold text-white">Merchant Intelligence State</h2>
+          </div>
+          <button onclick="loadAdaptiveProfile()" class="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700">Refresh</button>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5 text-xs">
+          <div class="p-3 rounded-lg bg-slate-950 border border-slate-800"><div class="text-slate-400">Active Model</div><div id="ad-model" class="font-bold text-emerald-300 mono mt-0.5">—</div></div>
+          <div class="p-3 rounded-lg bg-slate-950 border border-slate-800"><div class="text-slate-400">Active Threshold</div><div id="ad-thresh" class="font-bold text-white mono mt-0.5">—</div></div>
+          <div class="p-3 rounded-lg bg-slate-950 border border-slate-800"><div class="text-slate-400">Verified Labels</div><div id="ad-verified" class="font-bold text-blue-300 mono mt-0.5">—</div></div>
+          <div class="p-3 rounded-lg bg-slate-950 border border-slate-800"><div class="text-slate-400">ECA Firewall Gate</div><div class="font-bold text-emerald-400 mono mt-0.5">IMMUTABLE</div></div>
+        </div>
+        <div class="pt-3 border-t border-slate-800 space-y-2.5">
+          <div class="text-xs font-semibold text-white">Record Verified Outcome (Label-Quality Gate)</div>
+          <div class="grid grid-cols-2 gap-2">
+            <input id="ad-tx" type="text" placeholder="Order ID" value="ORD-LIVE-01" class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white mono" />
+            <input id="ad-amt" type="number" step="0.01" value="18.00" class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white mono" />
+            <input id="ad-score" type="number" step="0.01" value="0.61" class="bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white mono" />
+            <select id="ad-label" class="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-white">
+              <option value="CONFIRMED_LEGIT">CONFIRMED_LEGIT (Trainable)</option>
+              <option value="CONFIRMED_FRAUD">CONFIRMED_FRAUD (Trainable)</option>
+              <option value="ORDER_CANCELLED_NOT_FRAUD">ORDER_CANCELLED (Excluded!)</option>
+              <option value="WEAK_ANALYST_APPROVAL">WEAK_ANALYST (Excluded!)</option>
+            </select>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="recordAdaptiveEvent()" class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Record Event</button>
+            <button onclick="seedMerchantDriftBatch()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs">Load Historical Replay Batch (Demo)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="lg:col-span-7 card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="text-xs uppercase tracking-wider text-purple-400 font-semibold">Agentic Learning Cycle (Loop B)</span>
+            <h2 class="text-base font-bold text-white">DriftAgent &rarr; Gemini ResearchAgent &rarr; PolicyAuditor ECA Gate</h2>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="runAdaptiveCycle()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Run Adaptive Learning Cycle</button>
+            <button id="ad-btn-promote" onclick="promoteAdaptiveCandidate()" disabled class="px-3.5 py-2 rounded-lg bg-purple-700 hover:bg-purple-600 disabled:opacity-40 text-white text-xs font-semibold">Promote Approved Candidate</button>
+          </div>
+        </div>
+        <pre id="ad-out" class="text-xs mono bg-slate-950 p-4 rounded-lg border border-slate-800 overflow-x-auto max-h-96 text-slate-200">Record verified outcomes (or click "Load Historical Replay Batch (Demo)"), then click "Run Adaptive Learning Cycle" to watch DriftAgent, ResearchAgent (Gemini), and PolicyAuditor validate a candidate model without weakening ECA security.</pre>
+      </div>
+    </div>
+  </main>
+
   <!-- ROLE 3: SECURITY & RESEARCH LAB (STAFF PASSCODE PROTECTED)             -->
   <!-- ====================================================================== -->
   <main id="view-lab" class="hidden max-w-7xl mx-auto px-4 mt-6 space-y-5">
@@ -392,7 +451,7 @@
     }
 
     function switchRole(role) {
-      ["shopper", "merchant", "lab"].forEach(r => {
+      ["shopper", "merchant", "adapt", "lab"].forEach(r => {
         document.getElementById(`view-${r}`).classList.toggle("hidden", r !== role);
         const btn = document.getElementById(`role-${r}`);
         btn.className = r === role
@@ -400,6 +459,7 @@
           : "px-3.5 py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition";
       });
       if (role === "merchant") refreshAllOrders();
+      if (role === "adapt") loadAdaptiveProfile();
     }
 
     function switchLabTab(tab) {
@@ -882,6 +942,91 @@
           await refreshAllOrders();
         }
       }
+    }
+
+
+    let lastCandidateId = null;
+    const TENANT_ID = "merchant_cloudcraft";
+
+    async function loadAdaptiveProfile() {
+      const d = await (await fetch(`/api/control/learning/profile/${TENANT_ID}`)).json();
+      const p = d.profile || {};
+      document.getElementById("ad-model").textContent = p.active_model_version || "global_lgbm_v1.0";
+      document.getElementById("ad-thresh").textContent = Number(p.active_threshold || 0.45).toFixed(3);
+      document.getElementById("ad-verified").textContent = `${(p.verified_fraud_count||0) + (p.verified_legit_count||0)} (FP:${p.false_positive_count||0})`;
+      try {
+        const ords = await (await fetch("/api/control/merchant/orders")).json();
+        const latest = (ords.orders || [])[0];
+        if (latest) {
+          document.getElementById("ad-tx").value = latest.order_id;
+          document.getElementById("ad-amt").value = Number(latest.amount_usd || 5.0).toFixed(2);
+        }
+      } catch (_) {}
+    }
+
+    async function recordAdaptiveEvent() {
+      const d = await (await fetch("/api/control/learning/event", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          tenant_id: TENANT_ID,
+          tx_id: document.getElementById("ad-tx").value,
+          amount_usd: parseFloat(document.getElementById("ad-amt").value),
+          risk_score: parseFloat(document.getElementById("ad-score").value),
+          label_type: document.getElementById("ad-label").value,
+        })
+      })).json();
+      document.getElementById("ad-out").textContent = JSON.stringify(d, null, 2);
+      await loadAdaptiveProfile();
+    }
+
+    async function seedMerchantDriftBatch() {
+      showBanner("Recording 10 verified merchant outcomes + 2 non-fraud cancellations (excluded by Label-Quality Gate)...", "info");
+      const batch = [
+        [12, 0.62, "CONFIRMED_LEGIT"], [15, 0.58, "CONFIRMED_LEGIT"], [9, 0.55, "CONFIRMED_LEGIT"],
+        [195, 0.88, "CONFIRMED_FRAUD"], [215, 0.91, "CONFIRMED_FRAUD"], [18, 0.53, "CONFIRMED_LEGIT"],
+        [11, 0.60, "CONFIRMED_LEGIT"], [240, 0.89, "CONFIRMED_FRAUD"], [14, 0.57, "CONFIRMED_LEGIT"],
+        [260, 0.92, "CONFIRMED_FRAUD"], [25, 0.31, "ORDER_CANCELLED_NOT_FRAUD"], [30, 0.42, "ORDER_CANCELLED_NOT_FRAUD"]
+      ];
+      for (let i = 0; i < batch.length; i++) {
+        await fetch("/api/control/learning/event", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ tenant_id: TENANT_ID, tx_id: `ORD-HIST-${i+1}`, amount_usd: batch[i][0], risk_score: batch[i][1], label_type: batch[i][2] })
+        });
+      }
+      await loadAdaptiveProfile();
+      showBanner("Verified feedback batch recorded! Click 'Run Adaptive Learning Cycle' now.", "ok");
+    }
+
+    async function runAdaptiveCycle() {
+      document.getElementById("ad-out").textContent = "Running DriftAgent -> Gemini ResearchAgent -> PolicyAuditor ECA Regression Gate...";
+      const hdrs = staffToken ? { "X-Staff-Token": staffToken } : {};
+      const res = await fetch(`/api/control/learning/cycle/${TENANT_ID}`, { method: "POST", headers: hdrs });
+      const d = await res.json();
+      document.getElementById("ad-out").textContent = JSON.stringify({ http_status: res.status, ...d }, null, 2);
+      if (res.status === 403) {
+        showBanner("HTTP 403 Forbidden: Unlock Staff Auditor session in Tab 4 (Security & Research Lab) to run learning cycles.", "err");
+        return;
+      }
+      if (d.candidate && d.candidate.policy_auditor_verdict === "ELIGIBLE_FOR_ROLLOUT") {
+        lastCandidateId = d.candidate.candidate_id;
+        document.getElementById("ad-btn-promote").disabled = false;
+        showBanner(`PolicyAuditor APPROVED ${lastCandidateId} (ECA Gate=PASS). Ready to promote!`, "ok");
+      }
+    }
+
+    async function promoteAdaptiveCandidate() {
+      if (!lastCandidateId) return;
+      const hdrs = staffToken ? { "X-Staff-Token": staffToken } : {};
+      const res = await fetch(`/api/control/learning/promote/${lastCandidateId}`, { method: "POST", headers: hdrs });
+      const d = await res.json();
+      document.getElementById("ad-out").textContent = JSON.stringify({ http_status: res.status, ...d }, null, 2);
+      if (res.status === 403) {
+        showBanner("HTTP 403 Forbidden: Unlock Staff Auditor session in Tab 4 before promoting model candidates.", "err");
+        return;
+      }
+      document.getElementById("ad-btn-promote").disabled = true;
+      await loadAdaptiveProfile();
+      showBanner(`Promoted ${lastCandidateId} to live merchant profile while preserving immutable ECA invariants!`, "ok");
     }
 
     boot();
