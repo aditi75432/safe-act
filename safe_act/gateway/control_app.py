@@ -26,7 +26,7 @@ import hmac as _hmac
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 import base64 as _b64
 from safe_act.gateway.service_auth import require_agent_or_dashboard_caller, require_dashboard_caller, require_pubsub_or_dashboard_caller
-from safe_act.gateway.event_reactor import evaluate_delegated_policy, persist_and_publish_event, process_durable_event, sweep_pending_events
+from safe_act.gateway.event_reactor import evaluate_delegated_policy, get_delegated_policy_config, persist_and_publish_event, process_durable_event, sweep_pending_events
 from pydantic import BaseModel, Field
 
 from safe_act.actuators.paypal_actuator import PayPalSandboxActuator
@@ -986,12 +986,15 @@ def policy_evaluate_and_approve(req: PolicyApprovalReq) -> dict[str, Any]:
     appr = store.get_approval(appr_id)
     state = store.get_tx_state(req.order_id) or {}
     order_status = str(state.get("status") or "AUTHORIZED_PENDING_REVIEW")
+    pcfg = get_delegated_policy_config(store)
     policy = evaluate_delegated_policy(
         action=req.action,
         amount_usd=req.amount_usd,
         ml_risk_score=req.ml_risk_score,
         order_status=order_status,
         prompt_injection_detected=req.prompt_injection_detected,
+        max_amount_usd=pcfg["max_amount_usd"],
+        max_risk_score=pcfg["max_risk_score"],
     )
     if policy["auto_approve"]:
         updated = store.put_approval(appr_id, req.order_id, req.action, policy["approver"], status="APPROVED")
@@ -1082,3 +1085,30 @@ def autonomous_void_cancelled_order(order_id: str) -> dict[str, Any]:
         "provider_status": verified_status,
         "latency_ms": latency_ms,
     }
+
+
+class PolicyConfigUpdateReq(BaseModel):
+    max_amount_usd: float = Field(default=100.0, ge=1.0, le=5000.0)
+    max_risk_score: float = Field(default=0.35, ge=0.05, le=0.95)
+
+
+@app.get("/policy/config")
+def get_policy_config() -> dict[str, Any]:
+    """Return live merchant delegated auto-approval bounds."""
+    store, _, _ = _init_services()
+    return get_delegated_policy_config(store)
+
+
+@app.post("/policy/config", dependencies=[Depends(require_dashboard_caller)])
+def update_policy_config(req: PolicyConfigUpdateReq) -> dict[str, Any]:
+    """Update merchant delegated auto-approval bounds in Firestore and record in SHA-256 audit log."""
+    store, _, _ = _init_services()
+    now = time.time()
+    doc = {
+        "max_amount_usd": round(float(req.max_amount_usd), 2),
+        "max_risk_score": round(float(req.max_risk_score), 3),
+        "updated_at": now,
+    }
+    store._col("config").document("delegated_policy").set(doc, merge=True)
+    store.append_audit("merchant_policy_updated", "delegated_policy", "UPDATED", doc)
+    return get_delegated_policy_config(store)

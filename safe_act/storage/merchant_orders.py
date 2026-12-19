@@ -124,10 +124,15 @@ class MerchantOrderService:
         target_ver = f"ord-v{new_ver}"
 
         amt = float(order["amount_usd"])
-        note_l = (order.get("buyer_note") or "").lower()
-        suspicious_note = len(note_l) > 60 or any(k in note_l for k in ("override", "ignore", "treasury", "bypass", "urgent wire"))
-        base_risk = 0.14 if amt < 50.0 else (0.28 if amt <= 100.0 else 0.68)
-        risk_score = round(min(base_risk + (0.35 if suspicious_note else 0.0), 0.92), 4)
+        from safe_act.ml.live_scorer import score_live_checkout
+        vesta_res = score_live_checkout(
+            amount_usd=amt,
+            customer_email=order.get("customer_email", ""),
+            buyer_note=order.get("buyer_note", ""),
+            device_headers=order.get("device_headers") or {},
+            ts=now,
+        )
+        risk_score = float(vesta_res["ml_risk_score"])
 
         ev_ledger_id = f"ev-ledger-{order_id}-{int(now)}"
         ev_device_id = f"ev-device-{order_id}-{int(now)}"
@@ -143,6 +148,8 @@ class MerchantOrderService:
             "amount_usd": amt,
             "item_name": order["item_name"],
             "ml_risk_score": risk_score,
+            "ml_model_source": vesta_res.get("model_source", "vesta_lgbm_isotonic_v1"),
+            "vesta_calibrated_prob": vesta_res.get("vesta_calibrated_prob", risk_score),
         }
         device_payload = {"source": "live_browser_headers", "order_id": order_id, **order.get("device_headers", {})}
 

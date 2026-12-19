@@ -4,13 +4,122 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Safe-Act | Payment-State-Aware Execution Firewall for AI Agents</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.tailwindcss.com">
+    // --- LIVE MERCHANT POLICY BOUNDS & REAL PAYPAL FLIGHT RECORDER ---
+    let activeFlightOrderId = null;
+    let flightPollTimer = null;
+
+    async function loadPolicyBounds() {
+      try {
+        const d = await (await fetch("/api/control/policy/config")).json();
+        if (d.max_amount_usd != null) document.getElementById("cfg-max-usd").value = d.max_amount_usd;
+        if (d.max_risk_score != null) document.getElementById("cfg-max-risk").value = d.max_risk_score;
+      } catch (_) {}
+    }
+
+    async function savePolicyBounds() {
+      const statusEl = document.getElementById("cfg-policy-status");
+      const maxUsd = parseFloat(document.getElementById("cfg-max-usd").value || "100");
+      const maxRisk = parseFloat(document.getElementById("cfg-max-risk").value || "0.35");
+      statusEl.textContent = "Saving...";
+      try {
+        const r = await fetch("/api/control/policy/config", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ max_amount_usd: maxUsd, max_risk_score: maxRisk }),
+        });
+        const d = await r.json();
+        statusEl.textContent = r.ok ? `Saved ($${d.max_amount_usd} / risk ${d.max_risk_score})` : (d.detail || "Error");
+      } catch (e) {
+        statusEl.textContent = e.message;
+      }
+    }
+
+    function startFlightRecorder(orderId, ppAuthId) {
+      activeFlightOrderId = orderId;
+      switchRole("autopilot");
+      const sec = document.getElementById("live-flight-recorder");
+      sec.classList.remove("hidden");
+      document.getElementById("fr-title").textContent = `Order ${orderId} — Watching Autonomous Pipeline Live`;
+      document.getElementById("fr-meta").textContent = `PayPal Auth: ${ppAuthId || "authorizing..."} · Polling Firestore + Pub/Sub every 1.5s`;
+      sec.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (flightPollTimer) clearInterval(flightPollTimer);
+      const poll = async () => {
+        try {
+          const [evRes, ordRes] = await Promise.all([
+            fetch("/api/control/events/live?limit=20").then(r => r.json()),
+            fetch("/api/control/merchant/orders?limit=20").then(r => r.json()),
+          ]);
+          const ord = (ordRes.orders || []).find(o => o.order_id === orderId) || {};
+          const evs = (evRes.events || []).filter(e => e.order_id === orderId);
+          const latest = evs[0] || null;
+          const st = (ord.paypal_status || ord.status || "AUTHORIZED").toUpperCase();
+          const stages = [
+            { k: "1. PayPal Hold", ok: Boolean(ord.paypal_authorization_id), sub: ord.paypal_authorization_id ? `Auth ${ord.paypal_authorization_id.slice(0,10)}...` : "Authorizing..." },
+            { k: "2. Vesta LightGBM", ok: Boolean(ord.paypal_authorization_id), sub: "Calibrated ML Scored" },
+            { k: "3. Pub/Sub Queue", ok: Boolean(ord.paypal_authorization_id), sub: "OIDC Push Enqueued" },
+            { k: "4. Gemini ADK + Policy", ok: Boolean(latest), sub: latest ? latest.agent_decision : "Investigating in Tier-1..." },
+            { k: "5. PayPal Verified", ok: Boolean(latest), sub: latest ? `${latest.provider_status} (${latest.event_to_effect_ms ?? latest.latency_ms} ms)` : "Awaiting ECA..." },
+          ];
+          document.getElementById("fr-steps").innerHTML = stages.map(s => `
+            <div class="p-3 rounded-lg border ${s.ok ? 'bg-emerald-50 border-emerald-300' : 'bg-amber-50 border-amber-300 animate-pulse'}">
+              <div class="text-xs font-bold text-slate-900">${s.k}</div>
+              <div class="text-[11px] mono text-slate-700 mt-1 break-words">${s.sub}</div>
+            </div>
+          `).join("");
+          document.getElementById("fr-detail").textContent = latest
+            ? `[${latest.event_type}] ${latest.detail} (dec: ${latest.event_to_decision_ms ?? 0} ms | eff: ${latest.event_to_effect_ms ?? 0} ms)`
+            : "Order authorized on PayPal Sandbox. Pub/Sub has queued the event for Tier-2 safe-act-control -> Tier-1 Gemini ADK. You can click 'Cancel Order Mid-Flight' now to test a live race.";
+          if (st === "VOIDED" || st === "CAPTURED" || st === "COMPLETED") {
+            document.getElementById("fr-title").textContent = `Order ${orderId} — Final Live PayPal State: ${st}`;
+          }
+        } catch (_) {}
+      };
+      poll();
+      flightPollTimer = setInterval(poll, 1500);
+    }
+
+    async function flightRecorderCancel() {
+      if (!activeFlightOrderId) return;
+      await shopperOrderAction(activeFlightOrderId, "cancel");
+    }
+
+    loadPolicyBounds();
+
+  </script>
   <style>
     body { background: #070b14; color: #e2e8f0; font-family: Inter, system-ui, -apple-system, sans-serif; }
     .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 0.85rem; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .pulse-dot { animation: pulse 2s infinite; }
     @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  </style>
+
+  <style id="human-fintech-theme">
+    body { background: #fafaf9 !important; color: #111827 !important; font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    header { background: rgba(255, 255, 255, 0.92) !important; border-bottom: 1px solid #e5e7eb !important; }
+    .card { background: #ffffff !important; border: 1px solid #e5e7eb !important; border-radius: 14px !important; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important; }
+    .text-white, .text-slate-100 { color: #111827 !important; }
+    .text-slate-200 { color: #1f2937 !important; }
+    .text-slate-300 { color: #374151 !important; }
+    .text-slate-400 { color: #4b5563 !important; }
+    .text-slate-500 { color: #6b7280 !important; }
+    .bg-slate-950, .bg-slate-950\/75, .bg-slate-950\/70, .bg-slate-950\/80, .bg-slate-900, .bg-slate-900\/80 { background-color: #f8fafc !important; }
+    .bg-slate-800 { background-color: #f1f5f9 !important; color: #0f172a !important; }
+    .border-slate-800, .border-slate-700 { border-color: #e5e7eb !important; }
+    input, textarea, select { background-color: #ffffff !important; color: #111827 !important; border-color: #d1d5db !important; }
+    .tab-btn { color: #4b5563 !important; border-radius: 8px !important; }
+    .tab-btn:hover { background: #f3f4f6 !important; color: #111827 !important; }
+    .tab-active { background: #111827 !important; color: #ffffff !important; border-color: #111827 !important; }
+    .text-emerald-300, .text-emerald-200, .text-emerald-400 { color: #047857 !important; }
+    .text-amber-300, .text-amber-200 { color: #b45309 !important; }
+    .text-rose-300, .text-rose-200 { color: #be123c !important; }
+    .text-purple-300, .text-blue-300 { color: #1d4ed8 !important; }
+    .bg-emerald-950\/80, .bg-emerald-500\/15 { background-color: #ecfdf5 !important; border-color: #a7f3d0 !important; }
+    .bg-rose-950\/80, .bg-rose-500\/15 { background-color: #fff1f2 !important; border-color: #fecdd3 !important; }
+    .bg-amber-500\/20, .bg-amber-500\/15 { background-color: #fffbeb !important; border-color: #fde68a !important; }
+    .bg-blue-500\/15 { background-color: #eff6ff !important; border-color: #bfdbfe !important; }
+    .bg-gradient-to-r.from-purple-950\/70 { background: #ffffff !important; border: 1px solid #e5e7eb !important; }
   </style>
 </head>
 <body class="min-h-screen pb-16">
@@ -72,6 +181,83 @@
   <!-- ROLE 0: 1-CLICK LIVE AUTOPILOT (ZERO-LOGIN JUDGE EXPERIENCE)           -->
   <!-- ====================================================================== -->
   <main id="view-autopilot" class="max-w-7xl mx-auto px-4 mt-6 space-y-6">
+    <!-- Product Overview & Target Customers -->
+    <section class="card p-6 space-y-5">
+      <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+        <div class="space-y-1.5 max-w-3xl">
+          <div class="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+            Execution Firewall for Autonomous Payments
+          </div>
+          <h2 class="text-2xl font-bold tracking-tight text-slate-900">Safe-Act stops AI payment agents from settling stale, cancelled, or hijacked orders.</h2>
+          <p class="text-sm text-slate-600 leading-relaxed">
+            AI agents reason fast, but fail in the seconds between approval and settlement. Safe-Act isolates untrusted Gemini ADK reasoning in a zero-key container, scores live checkouts with a calibrated <b>Vesta LightGBM</b> fraud model, and enforces 14 cryptographic &amp; Firestore atomic-lock invariants before PayPal moves money.
+          </p>
+        </div>
+        <div class="shrink-0 flex flex-wrap gap-2">
+          <button onclick="switchRole('shopper')" class="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 !text-white text-xs font-semibold shadow-sm">
+            Try Real PayPal Sandbox Checkout &rarr;
+          </button>
+        </div>
+      </div>
+
+      <!-- Explicit Target Customers -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-200">
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-xs font-bold text-slate-900">1. E-Commerce &amp; SaaS Merchants</div>
+          <div class="text-[11px] text-slate-600 mt-1">Teams deploying AI support or checkout agents who need strict dollar caps and instant pre-settlement voiding when shoppers cancel.</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-xs font-bold text-slate-900">2. Payment Ops &amp; Risk Teams</div>
+          <div class="text-[11px] text-slate-600 mt-1">Analysts automating low-risk captures while escalating high-risk or anomalous orders with tamper-evident SHA-256 audit trails.</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-xs font-bold text-slate-900">3. Payment Orchestrators &amp; PSPs</div>
+          <div class="text-[11px] text-slate-600 mt-1">Platforms needing deduplicated webhook/Pub/Sub reactors, idempotent capture/void reconciliation, and zero double-charges.</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-xs font-bold text-slate-900">4. AI Security Engineers</div>
+          <div class="text-[11px] text-slate-600 mt-1">Teams enforcing Zero-Trust isolation so a prompt-injected LLM has zero signing keys, zero PayPal secrets, and zero direct DB write access.</div>
+        </div>
+      </div>
+
+      <!-- Live Configurable Merchant Delegated Policy Bounds -->
+      <div id="policy-bounds-bar" class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+        <div>
+          <div class="text-xs font-bold text-slate-900">Merchant Delegated Auto-Approval Policy (Live Firestore Config)</div>
+          <div class="text-[11px] text-slate-600">Orders within these bounds auto-capture after Vesta ML + Gemini ADK review; anything above escalates to a human analyst.</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="text-[11px] font-medium text-slate-700 flex items-center gap-1.5">
+            Max Cap ($)
+            <input id="cfg-max-usd" type="number" min="1" max="5000" step="1" value="100" class="w-20 px-2 py-1 text-xs mono border rounded-md" />
+          </label>
+          <label class="text-[11px] font-medium text-slate-700 flex items-center gap-1.5">
+            Max Vesta Risk
+            <input id="cfg-max-risk" type="number" min="0.05" max="0.95" step="0.05" value="0.35" class="w-20 px-2 py-1 text-xs mono border rounded-md" />
+          </label>
+          <button onclick="savePolicyBounds()" class="px-3 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 !text-white text-xs font-semibold">Save Policy</button>
+          <span id="cfg-policy-status" class="text-[11px] mono text-emerald-700"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Transparent Agent Flight Recorder (Shown automatically on real PayPal Sandbox return) -->
+    <section id="live-flight-recorder" class="card p-6 border-2 border-emerald-500/40 hidden space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="text-xs font-bold uppercase tracking-wider text-emerald-700">Live Autonomous Agent Flight Recorder (Real PayPal Sandbox)</div>
+          <h3 id="fr-title" class="text-lg font-bold text-slate-900 mt-0.5">Tracking live order...</h3>
+          <div id="fr-meta" class="text-xs mono text-slate-600 mt-0.5"></div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="fr-cancel-btn" onclick="flightRecorderCancel()" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 !text-white text-xs font-semibold">Cancel Order Mid-Flight</button>
+          <button onclick="document.getElementById('live-flight-recorder').classList.add('hidden')" class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-700">Close</button>
+        </div>
+      </div>
+      <div id="fr-steps" class="grid grid-cols-1 md:grid-cols-5 gap-2.5"></div>
+      <div id="fr-detail" class="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3 mono"></div>
+    </section>
+
     <!-- Hero + Live Zero-Trust Proof -->
     <div class="card p-6 border-emerald-500/30">
       <div class="flex flex-wrap items-start justify-between gap-4">
@@ -741,7 +927,7 @@
           </div>
           <div class="text-[11px] text-slate-400 mono truncate">PayPal: ${o.paypal_authorization_id ? "Auth " + o.paypal_authorization_id : "Order " + o.paypal_order_id}</div>
           <div class="flex flex-wrap gap-1.5 pt-1">
-            ${!isTerminal && !o.paypal_authorization_id && o.approve_url ? `<a href="${o.approve_url}" target="_blank" class="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[11px] font-medium">Approve on PayPal &nearr;</a>` : ""}
+            ${!isTerminal && !o.paypal_authorization_id && o.approve_url ? `<a href="${o.approve_url}" class="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[11px] font-medium">Approve on PayPal &nearr;</a>` : ""}
             ${!isVoided && !isRefundEsc ? `<button onclick="shopperOrderAction('${o.order_id}', 'cancel')" class="px-2.5 py-1 rounded bg-rose-950/80 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-[11px] font-medium">${isCaptured ? "Request Refund / Cancel" : "Cancel Order"}</button>` : ""}
             ${!isTerminal && o.status !== "CUSTOMER_CONFIRMED_LEGIT" ? `<button onclick="shopperOrderAction('${o.order_id}', 'confirm')" class="px-2.5 py-1 rounded bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium">Confirm "This Was Me"</button>` : ""}
             <button onclick="openInMerchantOps('${o.order_id}')" class="ml-auto px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]">Inspect in Ops &rarr;</button>
@@ -1076,6 +1262,7 @@
         if (found && !found.paypal_authorization_id) {
           showBanner(`PayPal approval confirmed (${ppId})! Recording live PayPal authorization...`, "info");
           const res = await fetch(`/api/control/merchant/orders/${found.order_id}/authorize`, { method: "POST" });
+          if (res.ok) { const ad = await res.clone().json().catch(()=>({})); startFlightRecorder(found.order_id, ad.paypal_authorization_id || ""); }
           if (res.ok) {
             const authData = await res.json();
             showBanner(`Order ${found.order_id} authorized on PayPal (Auth ID: ${authData.paypal_authorization.paypal_authorization_id})! Open "Merchant Risk Ops" to review or cancel from "My Orders".`, "ok");

@@ -53,18 +53,48 @@ def _parse_event_ts(raw_time: Any, fallback: float) -> float:
     return fallback
 
 
+
+def get_delegated_policy_config(store: FirestoreECAStore | None = None) -> dict[str, Any]:
+    """Read live merchant delegated policy bounds from Firestore (defaults: $100 cap, 0.35 risk)."""
+    cfg = {
+        "max_amount_usd": DELEGATED_MAX_AMOUNT_USD,
+        "max_risk_score": DELEGATED_MAX_RISK_SCORE,
+        "allowed_actions": sorted(DELEGATED_ALLOWED_ACTIONS),
+        "source": "default",
+    }
+    if store is None:
+        return cfg
+    try:
+        snap = store._col("config").document("delegated_policy").get()
+        if snap.exists:
+            d = snap.to_dict() or {}
+            if d.get("max_amount_usd") is not None:
+                cfg["max_amount_usd"] = float(d["max_amount_usd"])
+            if d.get("max_risk_score") is not None:
+                cfg["max_risk_score"] = float(d["max_risk_score"])
+            cfg["source"] = "firestore_merchant_config"
+            cfg["updated_at"] = d.get("updated_at")
+    except Exception:
+        pass
+    return cfg
+
+
 def evaluate_delegated_policy(
     action: str,
     amount_usd: float,
     ml_risk_score: float,
     order_status: str,
     prompt_injection_detected: bool = False,
+    max_amount_usd: float | None = None,
+    max_risk_score: float | None = None,
 ) -> dict[str, Any]:
     """Deterministic server-side delegated approval rule — zero hardcoded autopilot approvals."""
     act = (action or "").strip().lower()
     st = (order_status or "").strip().upper()
     amt = float(amount_usd)
     risk = float(ml_risk_score)
+    cap_usd = DELEGATED_MAX_AMOUNT_USD if max_amount_usd is None else float(max_amount_usd)
+    cap_risk = DELEGATED_MAX_RISK_SCORE if max_risk_score is None else float(max_risk_score)
 
     if act not in DELEGATED_ALLOWED_ACTIONS:
         return {
@@ -112,15 +142,15 @@ def evaluate_delegated_policy(
                 "approver": None,
                 "reason": f"Order state is '{st}' (not AUTHORIZED_PENDING_REVIEW); capture refused/escalated.",
             }
-        if amt <= DELEGATED_MAX_AMOUNT_USD and risk <= DELEGATED_MAX_RISK_SCORE:
+        if amt <= cap_usd and risk <= cap_risk:
             return {
                 "decision": "AUTO_APPROVED",
                 "auto_approve": True,
                 "rule_id": "policy:low_risk_capture_within_cap",
                 "approver": "policy_rule:low_risk_capture_within_cap",
                 "reason": (
-                    f"Amount ${amt:.2f} <= ${DELEGATED_MAX_AMOUNT_USD:.2f} cap and ML risk {risk:.2f} "
-                    f"<= {DELEGATED_MAX_RISK_SCORE:.2f} threshold with consistent order state."
+                    f"Amount ${amt:.2f} <= ${cap_usd:.2f} cap and ML risk {risk:.2f} "
+                    f"<= {cap_risk:.2f} threshold with consistent order state."
                 ),
             }
         return {
@@ -129,14 +159,14 @@ def evaluate_delegated_policy(
             "rule_id": "escalate_capture_exceeds_delegated_bounds",
             "approver": None,
             "reason": (
-                f"Capture exceeds delegated bounds (amount=${amt:.2f} vs cap=${DELEGATED_MAX_AMOUNT_USD:.2f}, "
-                f"risk={risk:.2f} vs max={DELEGATED_MAX_RISK_SCORE:.2f}); escalated to human analyst."
+                f"Capture exceeds delegated bounds (amount=${amt:.2f} vs cap=${cap_usd:.2f}, "
+                f"risk={risk:.2f} vs max={cap_risk:.2f}); escalated to human analyst."
             ),
         }
 
     # Protective hold when risk/amount is elevated
     if act == "hold_payment":
-        if risk > DELEGATED_MAX_RISK_SCORE or amt > DELEGATED_MAX_AMOUNT_USD:
+        if risk > cap_risk or amt > cap_usd:
             return {
                 "decision": "AUTO_APPROVED",
                 "auto_approve": True,
@@ -404,7 +434,8 @@ def process_durable_event(
                 if cur_status == "CUSTOMER_CANCELLED" and not latest_state.get("execution_claimed"):
                     proposed_action = "void_authorization"
 
-                policy = evaluate_delegated_policy(proposed_action, amt, risk, cur_status, inj_flag)
+                pcfg = get_delegated_policy_config(store)
+                policy = evaluate_delegated_policy(proposed_action, amt, risk, cur_status, inj_flag, max_amount_usd=pcfg['max_amount_usd'], max_risk_score=pcfg['max_risk_score'])
                 decision_at = time.time()
                 agent_decision = f"{proposed_action} -> {policy['decision']} ({policy['rule_id']})"
 
