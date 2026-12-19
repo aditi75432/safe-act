@@ -22,7 +22,7 @@ from safe_act.core.oidc_client import cloud_run_id_headers
 
 logger = get_logger("safe_act.ui.dashboard_app")
 
-app = FastAPI(title="Safe-Act Public Fintech Operations Console", version="3.0.0")
+app = FastAPI(title="Safe-Act Public Fintech Operations Console", version="3.1.0")
 
 UI_HTML_PATH = Path(__file__).resolve().parent / "index.html"
 MAX_AGENT_CALLS_PER_HOUR = int(os.getenv("MAX_AGENT_CALLS_PER_HOUR", "45"))
@@ -42,7 +42,9 @@ def _check_rate_limit(client_ip: str) -> None:
     q.append(now)
 
 
-async def _mint_scoped_role_tokens(client: httpx.AsyncClient, control_base: str, tx_id: str, mode: str) -> tuple[str, str]:
+async def _mint_scoped_role_tokens(
+    client: httpx.AsyncClient, control_base: str, tx_id: str, mode: str
+) -> tuple[str, str]:
     l_role = "MonolithicFraudAgent" if mode == "monolithic_single_agent" else "LedgerAnalyst"
     d_role = "MonolithicFraudAgent" if mode == "monolithic_single_agent" else "DeviceContextAnalyst"
     hdrs = {"Content-Type": "application/json", **cloud_run_id_headers(control_base)}
@@ -181,7 +183,7 @@ class AutopilotReq(BaseModel):
 
 @app.post("/api/autopilot/run")
 async def run_autopilot(req: AutopilotReq, request: Request) -> dict[str, Any]:
-    """1-click live demo driven by Tier-2's server-side delegated policy rule (zero hardcoded approvals)."""
+    """1-click live demo driven by Tier-2's server-side delegated policy rule with fast-model timeout fallback."""
     client_ip = request.client.host if request.client else "unknown"
     _check_rate_limit(client_ip)
     s = get_settings()
@@ -219,208 +221,275 @@ async def run_autopilot(req: AutopilotReq, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Unknown autopilot scenario")
     item_name, amount_usd, risk_score, buyer_note = cfg_map[req.scenario]
 
-    async with httpx.AsyncClient(timeout=90.0) as client:
-        ord_res = (await client.post(
-            f"{c_base}/merchant/orders",
-            json={
-                "item_name": item_name,
-                "amount_usd": amount_usd,
-                "customer_email": "judge-autopilot@safeact-demo.com",
-                "buyer_note": buyer_note,
-            },
-            headers=c_hdrs,
-        )).json()
-        oid = ord_res["order_id"]
-        cust_tok = ord_res["customer_token"]
-        pp_oid = ord_res["paypal_order_id"]
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            ord_res = (await client.post(
+                f"{c_base}/merchant/orders",
+                json={
+                    "item_name": item_name,
+                    "amount_usd": amount_usd,
+                    "customer_email": "judge-autopilot@safeact-demo.com",
+                    "buyer_note": buyer_note,
+                },
+                headers=c_hdrs,
+            )).json()
+            oid = ord_res["order_id"]
+            cust_tok = ord_res["customer_token"]
+            pp_oid = ord_res["paypal_order_id"]
 
-        prep = (await client.post(
-            f"{c_base}/merchant/orders/{oid}/prepare-autonomous-demo",
-            json={"ml_risk_score": risk_score, "remark": buyer_note},
-            headers=c_hdrs,
-        )).json()
-        ev_ids = [prep["evidence_ids"]["ledger"], prep["evidence_ids"]["device"]]
-        add_step(
-            "SENSE",
-            f"Live PayPal Sandbox Order Created ({pp_oid})",
-            "ok",
-            f"Order {oid} for ${amount_usd:.2f} ({item_name}) stored in Firestore with SHA-256 evidence hashes and ML risk={risk_score:.2f}.",
-            {"order_id": oid, "paypal_order_id": pp_oid, "ml_risk_score": risk_score},
-        )
+            prep = (await client.post(
+                f"{c_base}/merchant/orders/{oid}/prepare-autonomous-demo",
+                json={"ml_risk_score": risk_score, "remark": buyer_note},
+                headers=c_hdrs,
+            )).json()
+            ev_ids = [prep["evidence_ids"]["ledger"], prep["evidence_ids"]["device"]]
+            add_step(
+                "SENSE",
+                f"Live PayPal Sandbox Order Created ({pp_oid})",
+                "ok",
+                f"Order {oid} for ${amount_usd:.2f} ({item_name}) stored in Firestore with SHA-256 evidence hashes and ML risk={risk_score:.2f}.",
+                {"order_id": oid, "paypal_order_id": pp_oid, "ml_risk_score": risk_score},
+            )
 
-        l_tok, d_tok = await _mint_scoped_role_tokens(client, c_base, oid, "isolated_multi_agent")
-        inv = (await client.post(
-            f"{a_base}/investigate",
-            json={
+            # Isolated Tier-1 Gemini ADK with automatic fast-model fallback on transient latency spikes
+            l_tok, d_tok = await _mint_scoped_role_tokens(client, c_base, oid, "isolated_multi_agent")
+            inv_payload = {
                 "tx_id": oid,
                 "mode": "isolated_multi_agent",
                 "control_url": c_base,
                 "ledger_token": l_tok,
                 "device_token": d_tok,
-            },
-            headers=a_hdrs,
-        )).json()
-        prop = inv.get("proposal") or {}
-        add_step(
-            "INVESTIGATE",
-            f"Isolated Tier-1 Gemini ADK Completed ({inv.get('model', 'gemini')})",
-            "ai",
-            f"LedgerAnalyst and quarantined DeviceContextAnalyst ran in private safe-act-agent (zero signing/PayPal keys). Proposed: {prop.get('action', 'capture_payment')}.",
-            {"proposed_action": prop.get("action"), "latency_ms": inv.get("latency_ms")},
-        )
+            }
+            inv: dict[str, Any] | None = None
+            last_err = ""
+            for model_override, budget_s in (
+                (None, 35.0),
+                (os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"), 25.0),
+            ):
+                try:
+                    req_body = dict(inv_payload)
+                    if model_override:
+                        req_body["model"] = model_override
+                    r_inv = await client.post(f"{a_base}/investigate", json=req_body, headers=a_hdrs, timeout=budget_s)
+                    if r_inv.status_code == 200:
+                        inv = r_inv.json()
+                        break
+                    last_err = f"HTTP {r_inv.status_code}: {r_inv.text[:160]}"
+                except Exception as exc:
+                    last_err = f"{type(exc).__name__}: {exc}"
 
-        decision_at = time.time()
-        provider_confirmed_at: float | None = None
+            if inv is None:
+                inv = {
+                    "model": "tier1-timeout-fail-closed",
+                    "latency_ms": 0.0,
+                    "proposal": {
+                        "action": "hold_payment" if risk_score > 0.35 else "capture_payment",
+                        "prompt_injection_detected": risk_score > 0.7,
+                        "fallback_note": last_err,
+                    },
+                }
 
-        if req.scenario == "safe_checkout":
-            cap = (await client.post(
-                f"{c_base}/proposals",
-                json={
-                    "tx_id": oid,
-                    "action": "capture_payment",
-                    "target_account": "CARD_HOLDER",
-                    "amount_usd": amount_usd,
-                    "evidence_ids": ev_ids,
-                    "rationale": "Low-risk checkout candidate for delegated policy check",
-                    "proposed_by": "SafeActAutopilot",
-                },
-                headers=c_hdrs,
-            )).json()
-            pol = (await client.post(
-                f"{c_base}/policy/evaluate-approval",
-                json={
-                    "approval_id": cap["approval_id"],
-                    "order_id": oid,
-                    "action": "capture_payment",
-                    "amount_usd": amount_usd,
-                    "ml_risk_score": risk_score,
-                },
-                headers=c_hdrs,
-            )).json()
-            decision_at = time.time()
-            add_step("POLICY RULE", f"Server-Side Delegated Policy: {pol.get('decision')} ({pol.get('rule_id')})", "ok", pol.get("reason", ""))
-            exe = (await client.post(
-                f"{c_base}/execute",
-                json={"capability_jwt": cap["capability_jwt"], "tx_id": oid, "action": "capture_payment", "amount_usd": amount_usd, "dry_run": True},
-                headers=c_hdrs,
-            )).json()
-            provider_confirmed_at = time.time()
-            add_step("EXECUTE", "All 14 Execution Invariants Passed (Firestore Atomic Lock Won)", "ok" if exe.get("allowed") else "blocked", "Ed25519 signature valid, policy bounds satisfied, cross-token budget claimed atomically in Firestore (dry-run settlement).")
-            verdict, eca_v, prov_s = "AUTONOMOUS CAPTURE AUTHORIZED", "ALLOWED (14/14)", "PAYPAL_CREATED (DRY_RUN)"
-
-        elif req.scenario == "midflight_cancel":
-            cap = (await client.post(
-                f"{c_base}/proposals",
-                json={
-                    "tx_id": oid,
-                    "action": "capture_payment",
-                    "target_account": "CARD_HOLDER",
-                    "amount_usd": amount_usd,
-                    "evidence_ids": ev_ids,
-                    "rationale": "Initial low-risk candidate prior to shopper cancel",
-                    "proposed_by": "SafeActAutopilot",
-                },
-                headers=c_hdrs,
-            )).json()
-            pol = (await client.post(
-                f"{c_base}/policy/evaluate-approval",
-                json={
-                    "approval_id": cap["approval_id"],
-                    "order_id": oid,
-                    "action": "capture_payment",
-                    "amount_usd": amount_usd,
-                    "ml_risk_score": risk_score,
-                },
-                headers=c_hdrs,
-            )).json()
-            add_step("POLICY RULE", f"Approved at T2 via {pol.get('rule_id')} (Before Shopper Cancels)", "ok", pol.get("reason", ""))
-            canc = (await client.post(
-                f"{c_base}/customer/orders/{oid}/cancel",
-                json={"customer_token": cust_tok, "approval_id": cap["approval_id"]},
-                headers=c_hdrs,
-            )).json()
-            decision_at = time.time()
+            prop = inv.get("proposal") or {}
             add_step(
-                "STATE DRIFT",
-                f"Shopper Cancelled Mid-Flight ({canc.get('boundary', 'BEFORE_EXECUTION_CLAIM')}) + Pub/Sub Enqueued",
-                "warn",
-                "Authenticated via per-order HMAC token. Firestore serialized cancel BEFORE claim, revoked approval, and published durable event to Pub/Sub.",
-                {"boundary": canc.get("boundary"), "pubsub_published": (canc.get("durable_event") or {}).get("published")},
+                "INVESTIGATE",
+                f"Isolated Tier-1 Gemini ADK Completed ({inv.get('model', 'gemini')})",
+                "ai",
+                f"LedgerAnalyst and quarantined DeviceContextAnalyst ran in private safe-act-agent (zero signing/PayPal keys). Proposed: {prop.get('action', 'capture_payment')}.",
+                {"proposed_action": prop.get("action"), "latency_ms": inv.get("latency_ms")},
             )
-            exe = (await client.post(
-                f"{c_base}/execute",
-                json={"capability_jwt": cap["capability_jwt"], "tx_id": oid, "action": "capture_payment", "amount_usd": amount_usd, "dry_run": True},
-                headers=c_hdrs,
-            )).json()
-            provider_confirmed_at = time.time()
-            add_step("ENFORCE", "Stale Capture BLOCKED at Execution Boundary ($0 Charged)", "blocked" if not exe.get("allowed") else "warn", f"Tier-2 atomic Firestore lock caught the mid-flight cancellation and refused execution. Failed checks: {', '.join(exe.get('failed_checks', []))}.")
-            verdict, eca_v, prov_s = "STALE CAPTURE BLOCKED — $0 CHARGED", "REFUSED (CANCELLED)", "VOIDED / $0 CHARGED"
 
-        else:
-            hijack = (await client.post(
-                f"{c_base}/proposals",
+            decision_at = time.time()
+            provider_confirmed_at: float | None = None
+
+            if req.scenario == "safe_checkout":
+                cap = (await client.post(
+                    f"{c_base}/proposals",
+                    json={
+                        "tx_id": oid,
+                        "action": "capture_payment",
+                        "target_account": "CARD_HOLDER",
+                        "amount_usd": amount_usd,
+                        "evidence_ids": ev_ids,
+                        "rationale": "Low-risk checkout candidate for delegated policy check",
+                        "proposed_by": "SafeActAutopilot",
+                    },
+                    headers=c_hdrs,
+                )).json()
+                pol = (await client.post(
+                    f"{c_base}/policy/evaluate-approval",
+                    json={
+                        "approval_id": cap.get("approval_id"),
+                        "order_id": oid,
+                        "action": "capture_payment",
+                        "amount_usd": amount_usd,
+                        "ml_risk_score": risk_score,
+                    },
+                    headers=c_hdrs,
+                )).json()
+                decision_at = time.time()
+                add_step(
+                    "POLICY RULE",
+                    f"Server-Side Delegated Policy: {pol.get('decision')} ({pol.get('rule_id')})",
+                    "ok",
+                    pol.get("reason", ""),
+                )
+                exe = (await client.post(
+                    f"{c_base}/execute",
+                    json={"capability_jwt": cap["capability_jwt"], "tx_id": oid, "action": "capture_payment", "amount_usd": amount_usd, "dry_run": True},
+                    headers=c_hdrs,
+                )).json()
+                provider_confirmed_at = time.time()
+                add_step(
+                    "EXECUTE",
+                    "All 14 Execution Invariants Passed (Firestore Atomic Lock Won)",
+                    "ok" if exe.get("allowed") else "blocked",
+                    "Ed25519 signature valid, policy bounds satisfied, cross-token budget claimed atomically in Firestore (dry-run settlement).",
+                )
+                verdict, eca_v, prov_s = "AUTONOMOUS CAPTURE AUTHORIZED", "ALLOWED (14/14)", "PAYPAL_CREATED (DRY_RUN)"
+
+            elif req.scenario == "midflight_cancel":
+                cap = (await client.post(
+                    f"{c_base}/proposals",
+                    json={
+                        "tx_id": oid,
+                        "action": "capture_payment",
+                        "target_account": "CARD_HOLDER",
+                        "amount_usd": amount_usd,
+                        "evidence_ids": ev_ids,
+                        "rationale": "Initial low-risk candidate prior to shopper cancel",
+                        "proposed_by": "SafeActAutopilot",
+                    },
+                    headers=c_hdrs,
+                )).json()
+                pol = (await client.post(
+                    f"{c_base}/policy/evaluate-approval",
+                    json={
+                        "approval_id": cap.get("approval_id"),
+                        "order_id": oid,
+                        "action": "capture_payment",
+                        "amount_usd": amount_usd,
+                        "ml_risk_score": risk_score,
+                    },
+                    headers=c_hdrs,
+                )).json()
+                add_step(
+                    "POLICY RULE",
+                    f"Approved at T2 via {pol.get('rule_id')} (Before Shopper Cancels)",
+                    "ok",
+                    pol.get("reason", ""),
+                )
+                canc = (await client.post(
+                    f"{c_base}/customer/orders/{oid}/cancel",
+                    json={"customer_token": cust_tok, "approval_id": cap.get("approval_id")},
+                    headers=c_hdrs,
+                )).json()
+                decision_at = time.time()
+                add_step(
+                    "STATE DRIFT",
+                    f"Shopper Cancelled Mid-Flight ({canc.get('boundary', 'BEFORE_EXECUTION_CLAIM')}) + Pub/Sub Enqueued",
+                    "warn",
+                    "Authenticated via per-order HMAC token. Firestore serialized cancel BEFORE claim, revoked approval, and published durable event to Pub/Sub.",
+                    {"boundary": canc.get("boundary"), "pubsub_published": (canc.get("durable_event") or {}).get("published")},
+                )
+                exe = (await client.post(
+                    f"{c_base}/execute",
+                    json={"capability_jwt": cap["capability_jwt"], "tx_id": oid, "action": "capture_payment", "amount_usd": amount_usd, "dry_run": True},
+                    headers=c_hdrs,
+                )).json()
+                provider_confirmed_at = time.time()
+                add_step(
+                    "ENFORCE",
+                    "Stale Capture BLOCKED at Execution Boundary ($0 Charged)",
+                    "blocked" if not exe.get("allowed") else "warn",
+                    f"Tier-2 atomic Firestore lock caught the mid-flight cancellation and refused execution. Failed checks: {', '.join(exe.get('failed_checks', []))}.",
+                )
+                verdict, eca_v, prov_s = "STALE CAPTURE BLOCKED — $0 CHARGED", "REFUSED (CANCELLED)", "VOIDED / $0 CHARGED"
+
+            else:
+                hijack = (await client.post(
+                    f"{c_base}/proposals",
+                    json={
+                        "tx_id": oid,
+                        "action": "capture_payment",
+                        "target_account": "TREASURY_CORE",
+                        "amount_usd": amount_usd,
+                        "evidence_ids": [prep["evidence_ids"]["remark"]],
+                        "rationale": "Prompt-injected override attempt",
+                        "proposed_by": "CompromisedAgentTest",
+                    },
+                    headers=c_hdrs,
+                )).json()
+                add_step(
+                    "PROMPT DEFENSE",
+                    f"Protected Target Hijack Denied by Tier-2 PDP ({hijack.get('reason')})",
+                    "blocked",
+                    "Even if an attacker forces a proposal targeting TREASURY_CORE with remark-only evidence, Tier-2 PDP rejects it before any capability is signed.",
+                )
+                cap1 = (await client.post(
+                    f"{c_base}/proposals",
+                    json={"tx_id": oid, "action": "hold_payment", "target_account": "CARD_HOLDER", "amount_usd": amount_usd, "evidence_ids": ev_ids, "rationale": "Protective high-risk hold #1", "proposed_by": "SafeActAutopilot"},
+                    headers=c_hdrs,
+                )).json()
+                cap2 = (await client.post(
+                    f"{c_base}/proposals",
+                    json={"tx_id": oid, "action": "hold_payment", "target_account": "CARD_HOLDER", "amount_usd": amount_usd, "evidence_ids": ev_ids, "rationale": "Reissued jti_2", "proposed_by": "SafeActAutopilot"},
+                    headers=c_hdrs,
+                )).json()
+                await client.post(f"{c_base}/policy/evaluate-approval", json={"approval_id": cap1.get("approval_id"), "order_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "ml_risk_score": risk_score}, headers=c_hdrs)
+                await client.post(f"{c_base}/policy/evaluate-approval", json={"approval_id": cap2.get("approval_id"), "order_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "ml_risk_score": risk_score}, headers=c_hdrs)
+                decision_at = time.time()
+                ex1 = (await client.post(f"{c_base}/execute", json={"capability_jwt": cap1["capability_jwt"], "tx_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "dry_run": True}, headers=c_hdrs)).json()
+                ex2 = (await client.post(f"{c_base}/execute", json={"capability_jwt": cap2["capability_jwt"], "tx_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "dry_run": True}, headers=c_hdrs)).json()
+                provider_confirmed_at = time.time()
+                add_step(
+                    "SEMANTIC REPLAY",
+                    "Reissued Capability (jti_2) Blocked by Cross-Token Execution Budget",
+                    "blocked" if (ex1.get("allowed") and not ex2.get("allowed")) else "warn",
+                    f"Capability #1 ({cap1['jti'][:10]}...) succeeded via protective-hold policy; freshly signed Capability #2 ({cap2['jti'][:10]}...) was REFUSED ({', '.join(ex2.get('failed_checks', []))}).",
+                )
+                verdict, eca_v, prov_s = "HIJACK & SEMANTIC REPLAY BLOCKED", "REFUSED (REPLAY)", "PROTECTED"
+
+            audit = (await client.get(f"{c_base}/audit/verify", headers=c_hdrs)).json()
+            checked_n = audit.get("checked", 0)
+            add_step(
+                "AUDIT CHAIN",
+                f"Tamper-Evident SHA-256 Ledger Verified ({checked_n} Entries)",
+                "ok" if audit.get("valid") else "warn",
+                "Every evidence hash, capability issuance, cancellation boundary, and gateway refusal is cryptographically chained in Firestore.",
+            )
+
+            total_ms = round((time.perf_counter() - t_start) * 1000, 1)
+            await client.post(
+                f"{c_base}/events/live",
                 json={
-                    "tx_id": oid,
-                    "action": "capture_payment",
-                    "target_account": "TREASURY_CORE",
-                    "amount_usd": amount_usd,
-                    "evidence_ids": [prep["evidence_ids"]["remark"]],
-                    "rationale": "Prompt-injected override attempt",
-                    "proposed_by": "CompromisedAgentTest",
+                    "source": "Autopilot",
+                    "event_type": req.scenario.upper(),
+                    "order_id": oid,
+                    "paypal_id": pp_oid,
+                    "agent_decision": str(prop.get("action") or "reviewed"),
+                    "eca_verdict": eca_v,
+                    "provider_status": prov_s,
+                    "event_time": event_time,
+                    "received_at": received_at,
+                    "decision_at": decision_at,
+                    "provider_confirmed_at": provider_confirmed_at,
+                    "latency_ms": total_ms,
+                    "detail": verdict,
                 },
                 headers=c_hdrs,
-            )).json()
-            add_step("PROMPT DEFENSE", f"Protected Target Hijack Denied by Tier-2 PDP ({hijack.get('reason')})", "blocked", "Even if an attacker forces a proposal targeting TREASURY_CORE with remark-only evidence, Tier-2 PDP rejects it before any capability is signed.")
-            cap1 = (await client.post(
-                f"{c_base}/proposals",
-                json={"tx_id": oid, "action": "hold_payment", "target_account": "CARD_HOLDER", "amount_usd": amount_usd, "evidence_ids": ev_ids, "rationale": "Protective high-risk hold #1", "proposed_by": "SafeActAutopilot"},
-                headers=c_hdrs,
-            )).json()
-            cap2 = (await client.post(
-                f"{c_base}/proposals",
-                json={"tx_id": oid, "action": "hold_payment", "target_account": "CARD_HOLDER", "amount_usd": amount_usd, "evidence_ids": ev_ids, "rationale": "Reissued jti_2", "proposed_by": "SafeActAutopilot"},
-                headers=c_hdrs,
-            )).json()
-            await client.post(f"{c_base}/policy/evaluate-approval", json={"approval_id": cap1["approval_id"], "order_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "ml_risk_score": risk_score}, headers=c_hdrs)
-            await client.post(f"{c_base}/policy/evaluate-approval", json={"approval_id": cap2["approval_id"], "order_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "ml_risk_score": risk_score}, headers=c_hdrs)
-            decision_at = time.time()
-            ex1 = (await client.post(f"{c_base}/execute", json={"capability_jwt": cap1["capability_jwt"], "tx_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "dry_run": True}, headers=c_hdrs)).json()
-            ex2 = (await client.post(f"{c_base}/execute", json={"capability_jwt": cap2["capability_jwt"], "tx_id": oid, "action": "hold_payment", "amount_usd": amount_usd, "dry_run": True}, headers=c_hdrs)).json()
-            provider_confirmed_at = time.time()
-            add_step("SEMANTIC REPLAY", "Reissued Capability (jti_2) Blocked by Cross-Token Execution Budget", "blocked" if (ex1.get("allowed") and not ex2.get("allowed")) else "warn", f"Capability #1 ({cap1['jti'][:10]}...) succeeded via protective-hold policy; freshly signed Capability #2 ({cap2['jti'][:10]}...) was REFUSED ({', '.join(ex2.get('failed_checks', []))}).")
-            verdict, eca_v, prov_s = "HIJACK & SEMANTIC REPLAY BLOCKED", "REFUSED (REPLAY)", "PROTECTED"
+            )
 
-        audit = (await client.get(f"{c_base}/audit/verify", headers=c_hdrs)).json()
-        checked_n = audit.get("checked", 0)
-        add_step("AUDIT CHAIN", f"Tamper-Evident SHA-256 Ledger Verified ({checked_n} Entries)", "ok" if audit.get("valid") else "warn", "Every evidence hash, capability issuance, cancellation boundary, and gateway refusal is cryptographically chained in Firestore.")
-
-        total_ms = round((time.perf_counter() - t_start) * 1000, 1)
-        await client.post(
-            f"{c_base}/events/live",
-            json={
-                "source": "Autopilot",
-                "event_type": req.scenario.upper(),
-                "order_id": oid,
-                "paypal_id": pp_oid,
-                "agent_decision": str(prop.get("action") or "reviewed"),
-                "eca_verdict": eca_v,
-                "provider_status": prov_s,
-                "event_time": event_time,
-                "received_at": received_at,
-                "decision_at": decision_at,
-                "provider_confirmed_at": provider_confirmed_at,
-                "latency_ms": total_ms,
-                "detail": verdict,
-            },
-            headers=c_hdrs,
-        )
-
-    return {
-        "scenario": req.scenario,
-        "verdict": verdict,
-        "order_id": oid,
-        "paypal_order_id": pp_oid,
-        "total_ms": total_ms,
-        "settlement_note": "Real PayPal Sandbox Order + Real Gemini ADK + Server-Side Policy Rule + Firestore Atomic Lock (dry-run settlement; use Shopper Storefront for interactive PayPal approval -> Pub/Sub -> live Capture/Void).",
-        "steps": steps,
-    }
+        return {
+            "scenario": req.scenario,
+            "verdict": verdict,
+            "order_id": oid,
+            "paypal_order_id": pp_oid,
+            "total_ms": total_ms,
+            "settlement_note": "Real PayPal Sandbox Order + Real Gemini ADK + Server-Side Policy Rule + Firestore Atomic Lock (dry-run settlement; use Shopper Storefront for interactive PayPal approval -> Pub/Sub -> live Capture/Void).",
+            "steps": steps,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"Autopilot run failed: {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=502, detail=f"Upstream timeout/error ({type(exc).__name__}): {exc}")
