@@ -192,7 +192,7 @@ def draw_working_lifecycle() -> None:
     run_gz = json.loads((RESULTS_DIR / "run_b_grayzone_summary.json").read_text(encoding="utf-8"))
     run_c = json.loads((RESULTS_DIR / "run_c_cohort_summary.json").read_text(encoding="utf-8"))
     cc = run_a["suites"]["cancel_vs_capture"]
-    tc = run_a["suites"]["timeout_mid_cancel"]
+    tc = run_a["suites"]["timeout_before_commit_then_cancel"]
     r2b = run_c["summary_T2_to_T4"]["R2b_safeact_hybrid"]
     r3 = run_c["summary_T2_to_T4"]["R3_noisy_self_label"]
     ece_ratio = r3["mean_ece"] / max(r2b["mean_ece"], 1e-6)
@@ -251,7 +251,7 @@ def draw_working_lifecycle() -> None:
          fc="#ffffff", ec="#059669", header_bar="#059669", title_size=8.6, body_size=7.3)
 
     _box(ax, 0.67, 0.37, 0.29, 0.21, "UNKNOWN Timeout Recovery (Durable Outbox)",
-         f"If PayPal times out after submit:\n1. Outbox marks RECONCILIATION_REQUIRED\n2. Query live PayPal auth status before retrying:\n   • ALREADY CAPTURED -> confirm (0 double charges)\n   • NOT EXECUTED -> re-check live cancel flag;\n     abort if cancelled (beats Provider Idempotency: {tc['SafeAct_Outbox_Reconcile']['failed_k']}/{tc['SafeAct_Outbox_Reconcile']['n']} vs {tc['ProviderIdempotency']['failed_k']}/{tc['ProviderIdempotency']['n']})",
+         f"If PayPal times out after submit:\n1. Outbox marks RECONCILIATION_REQUIRED\n2. Query live PayPal auth status before retrying:\n   • ALREADY CAPTURED -> confirm (0 double charges)\n   • NOT EXECUTED -> re-check live cancel flag;\n     abort if cancelled (beats Provider Idempotency: {tc['SafeAct_Full']['failed_k']}/{tc['SafeAct_Full']['n']} vs {tc['ProviderIdempotency']['failed_k']}/{tc['ProviderIdempotency']['n']})",
          fc="#fffbeb", ec="#d97706", header_bar="#b45309", title_size=8.6, body_size=7.2)
 
     _arrow(ax, 0.32, 0.475, 0.355, 0.475, "Races at L", color="#dc2626", ly_off=0.02)
