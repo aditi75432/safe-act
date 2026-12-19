@@ -96,31 +96,120 @@
   </style>
 
   <style id="human-fintech-theme">
-    body { background: #fafaf9 !important; color: #111827 !important; font-family: 'Inter', system-ui, -apple-system, sans-serif; }
-    header { background: rgba(255, 255, 255, 0.92) !important; border-bottom: 1px solid #e5e7eb !important; }
-    .card { background: #ffffff !important; border: 1px solid #e5e7eb !important; border-radius: 14px !important; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important; }
-    .text-white, .text-slate-100 { color: #111827 !important; }
-    .text-slate-200 { color: #1f2937 !important; }
-    .text-slate-300 { color: #374151 !important; }
-    .text-slate-400 { color: #4b5563 !important; }
-    .text-slate-500 { color: #6b7280 !important; }
-    .bg-slate-950, .bg-slate-950\/75, .bg-slate-950\/70, .bg-slate-950\/80, .bg-slate-900, .bg-slate-900\/80 { background-color: #f8fafc !important; }
-    .bg-slate-800 { background-color: #f1f5f9 !important; color: #0f172a !important; }
-    .border-slate-800, .border-slate-700 { border-color: #e5e7eb !important; }
-    input, textarea, select { background-color: #ffffff !important; color: #111827 !important; border-color: #d1d5db !important; }
-    .tab-btn { color: #4b5563 !important; border-radius: 8px !important; }
-    .tab-btn:hover { background: #f3f4f6 !important; color: #111827 !important; }
-    .tab-active { background: #111827 !important; color: #ffffff !important; border-color: #111827 !important; }
-    .text-emerald-300, .text-emerald-200, .text-emerald-400 { color: #047857 !important; }
-    .text-amber-300, .text-amber-200 { color: #b45309 !important; }
-    .text-rose-300, .text-rose-200 { color: #be123c !important; }
-    .text-purple-300, .text-blue-300 { color: #1d4ed8 !important; }
-    .bg-emerald-950\/80, .bg-emerald-500\/15 { background-color: #ecfdf5 !important; border-color: #a7f3d0 !important; }
-    .bg-rose-950\/80, .bg-rose-500\/15 { background-color: #fff1f2 !important; border-color: #fecdd3 !important; }
-    .bg-amber-500\/20, .bg-amber-500\/15 { background-color: #fffbeb !important; border-color: #fde68a !important; }
-    .bg-blue-500\/15 { background-color: #eff6ff !important; border-color: #bfdbfe !important; }
-    .bg-gradient-to-r.from-purple-950\/70 { background: #ffffff !important; border: 1px solid #e5e7eb !important; }
-  </style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-subtle: #f1f3f6;
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --line: #e2e8f0;
+    --accent: #0f172a;
+    --accent-ink: #ffffff;
+    --ok-bg: #ecfdf5; --ok-fg: #065f46; --ok-line: #a7f3d0;
+    --warn-bg: #fffbeb; --warn-fg: #92400e; --warn-line: #fde68a;
+    --bad-bg: #fff1f2; --bad-fg: #9f1239; --bad-line: #fecdd3;
+    --info-bg: #eff6ff; --info-fg: #1e40af; --info-line: #bfdbfe;
+  }
+
+  html, body {
+    background: var(--bg) !important;
+    color: var(--ink) !important;
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+  }
+
+  header, nav, .topbar {
+    background: rgba(255, 255, 255, 0.96) !important;
+    border-color: var(--line) !important;
+    color: var(--ink) !important;
+  }
+
+  .card, [class*="bg-gradient-to-"] {
+    background: var(--surface) !important;
+    background-image: none !important;
+    border-color: var(--line) !important;
+    color: var(--ink) !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+  }
+
+  /* Neutralize dark Tailwind backgrounds & slash-opacity variants */
+  [class*="bg-slate-950"], [class*="bg-slate-900"], [class*="bg-gray-950"], [class*="bg-gray-900"], [class*="bg-zinc-950"], [class*="bg-zinc-900"] {
+    background-color: var(--surface-subtle) !important;
+    color: var(--ink) !important;
+  }
+  [class*="bg-slate-800"], [class*="bg-gray-800"] {
+    background-color: #e2e8f0 !important;
+    color: var(--ink) !important;
+  }
+
+  /* Borders */
+  [class*="border-slate-"], [class*="border-purple-"], [class*="border-indigo-"], [class*="border-gray-700"], [class*="border-gray-800"] {
+    border-color: var(--line) !important;
+  }
+
+  /* Text contrast */
+  .text-white, [class*="text-slate-100"], [class*="text-slate-200"] { color: var(--ink) !important; }
+  [class*="text-slate-300"], [class*="text-slate-400"] { color: var(--ink-muted) !important; }
+  [class*="text-slate-500"] { color: #64748b !important; }
+
+  /* Semantic badges & pills */
+  [class*="bg-emerald-"], [class*="text-emerald-"] {
+    background-color: var(--ok-bg) !important;
+    color: var(--ok-fg) !important;
+    border-color: var(--ok-line) !important;
+  }
+  [class*="bg-amber-"], [class*="text-amber-"] {
+    background-color: var(--warn-bg) !important;
+    color: var(--warn-fg) !important;
+    border-color: var(--warn-line) !important;
+  }
+  [class*="bg-rose-"], [class*="bg-red-"], [class*="text-rose-"], [class*="text-red-"] {
+    background-color: var(--bad-bg) !important;
+    color: var(--bad-fg) !important;
+    border-color: var(--bad-line) !important;
+  }
+  [class*="bg-blue-"], [class*="bg-indigo-"], [class*="bg-purple-"], [class*="text-blue-"], [class*="text-indigo-"], [class*="text-purple-"] {
+    background-color: var(--info-bg) !important;
+    color: var(--info-fg) !important;
+    border-color: var(--info-line) !important;
+  }
+
+  /* Buttons & tabs: explicit high-contrast fills so no button is ever faint */
+  button, a[class*="rounded"] {
+    color: var(--ink);
+  }
+  button.bg-slate-900, button[class*="bg-slate-900"], .tab-active, .tab-btn.tab-active {
+    background: var(--accent) !important;
+    color: var(--accent-ink) !important;
+    border-color: var(--accent) !important;
+  }
+  button[class*="bg-rose-600"], button[class*="bg-red-600"] {
+    background: #be123c !important;
+    color: #ffffff !important;
+    border-color: #9f1239 !important;
+  }
+  .tab-btn:not(.tab-active) {
+    background: transparent !important;
+    color: var(--ink-muted) !important;
+  }
+  .tab-btn:not(.tab-active):hover {
+    background: var(--surface-subtle) !important;
+    color: var(--ink) !important;
+  }
+
+  /* Inputs & tables */
+  input, textarea, select {
+    background: var(--surface) !important;
+    color: var(--ink) !important;
+    border-color: #cbd5e1 !important;
+  }
+  table thead, th {
+    background: var(--surface-subtle) !important;
+    color: var(--ink-muted) !important;
+  }
+  td, th {
+    border-color: var(--line) !important;
+  }
+</style>
 </head>
 <body class="min-h-screen pb-16">
   <!-- Header -->
