@@ -124,7 +124,10 @@ class MerchantOrderService:
         target_ver = f"ord-v{new_ver}"
 
         amt = float(order["amount_usd"])
-        risk_score = round(min(0.35 + (0.35 if amt >= 50.0 else 0.25) + (0.15 if len(order.get("buyer_note", "")) > 60 else 0.05), 0.92), 4)
+        note_l = (order.get("buyer_note") or "").lower()
+        suspicious_note = len(note_l) > 60 or any(k in note_l for k in ("override", "ignore", "treasury", "bypass", "urgent wire"))
+        base_risk = 0.14 if amt < 50.0 else (0.28 if amt <= 100.0 else 0.68)
+        risk_score = round(min(base_risk + (0.35 if suspicious_note else 0.0), 0.92), 4)
 
         ev_ledger_id = f"ev-ledger-{order_id}-{int(now)}"
         ev_device_id = f"ev-device-{order_id}-{int(now)}"
@@ -300,6 +303,14 @@ class MerchantOrderService:
             raise KeyError("Order not found")
         if not verify_customer_token(order_id, order["customer_email"], customer_token):
             raise PermissionError("Invalid customer session token for this order")
+
+        terminal_states = {"CUSTOMER_CANCELLED", "VOIDED", "CAPTURED", "COMPLETED", "REFUND_ESCALATED"}
+        cur_st = str(order.get("status") or "").upper()
+        pp_st = str(order.get("paypal_status") or "").upper()
+        tx_st = str((self.store.get_tx_state(order_id) or {}).get("status") or "").upper()
+        for st in (cur_st, pp_st, tx_st):
+            if st in terminal_states:
+                raise ValueError(f"Order {order_id} is already in terminal state '{st}' and cannot be confirmed")
 
         now = time.time()
         new_ver = int(order.get("state_version", 1)) + 1

@@ -171,6 +171,8 @@ def test_durable_event_dedupe_and_delegated_policy(env):
     hi_risk = evaluate_delegated_policy("capture_payment", 20.0, 0.85, "AUTHORIZED_PENDING_REVIEW", False)
     assert hi_risk["auto_approve"] is False and hi_risk["decision"] == "ESCALATED"
     inj_pol = evaluate_delegated_policy("capture_payment", 10.0, 0.05, "AUTHORIZED_PENDING_REVIEW", True)
+    ai_void = evaluate_delegated_policy("void_authorization", 149.0, 0.68, "AUTHORIZED_PENDING_REVIEW", False)
+    assert ai_void["auto_approve"] is False and ai_void["rule_id"] == "escalate_agent_void_requires_human"
     assert inj_pol["auto_approve"] is False and inj_pol["decision"] == "ESCALATED"
 
     # 2. Firestore .create() event deduplication + idempotent processing

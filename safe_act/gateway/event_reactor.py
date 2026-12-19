@@ -85,13 +85,21 @@ def evaluate_delegated_policy(
         }
 
     # Customer pre-claim cancellation -> voiding authorization protects customer from unwanted charge
-    if act == "void_authorization" and st == "CUSTOMER_CANCELLED":
+    if act == "void_authorization":
+        if st == "CUSTOMER_CANCELLED":
+            return {
+                "decision": "AUTO_APPROVED",
+                "auto_approve": True,
+                "rule_id": "policy:pre_claim_cancel_void",
+                "approver": "policy_rule:pre_claim_cancel_void",
+                "reason": "Authenticated customer cancelled before execution claim; void delegated by merchant policy.",
+            }
         return {
-            "decision": "AUTO_APPROVED",
-            "auto_approve": True,
-            "rule_id": "policy:pre_claim_cancel_void",
-            "approver": "policy_rule:pre_claim_cancel_void",
-            "reason": "Authenticated customer cancelled before execution claim; void delegated by merchant policy.",
+            "decision": "ESCALATED",
+            "auto_approve": False,
+            "rule_id": "escalate_agent_void_requires_human",
+            "approver": None,
+            "reason": "AI-proposed void without an authenticated customer cancellation requires human analyst review.",
         }
 
     # Capture requires strict cap, low ML risk, and uncancelled AUTHORIZED_PENDING_REVIEW state
@@ -422,18 +430,19 @@ def process_durable_event(
                             proposed_by="SafeActEventReactor",
                         )
                     )
-                    if cap.get("verdict") != "allow":
+                    if cap.get("verdict") == "deny" or not cap.get("capability_jwt"):
                         final_status = "DENIED_BY_PDP"
-                        eca_verdict = f"PDP_DENIED ({cap.get('reason')})"
+                        eca_verdict = f"PDP_DENIED ({cap.get('reason') or cap.get('verdict')})"
                         provider_status = "UNEXECUTED"
-                        detail = f"Tier-2 PDP refused capability issuance: {cap.get('reason')}."
+                        detail = f"Tier-2 PDP refused capability issuance: {cap.get('reason') or cap.get('detail')}."
                     elif not policy["auto_approve"]:
                         final_status = "ESCALATED"
                         eca_verdict = f"ESCALATED ({policy['rule_id']})"
                         provider_status = "AWAITING_HUMAN_APPROVAL"
                         detail = policy["reason"]
                     else:
-                        store.put_approval(cap["approval_id"], oid, proposed_action, policy["approver"], status="APPROVED")
+                        if cap.get("approval_id"):
+                            store.put_approval(cap["approval_id"], oid, proposed_action, policy["approver"], status="APPROVED")
                         exe = gw.authorize_and_execute(
                             capability_jwt=cap["capability_jwt"],
                             requested_tx_id=oid,
@@ -446,10 +455,14 @@ def process_durable_event(
                             if pp_auth_id and not dry_run:
                                 live_pp = gw.actuator.get_authorization(pp_auth_id)
                                 provider_status = str(live_pp.get("status") or "CAPTURED")
+                                MerchantOrderService(store)._orders().document(oid).set(
+                                    {"status": provider_status, "paypal_status": provider_status, "autonomous_captured_at": time.time()},
+                                    merge=True,
+                                )
                             else:
                                 provider_status = "DRY_RUN_ALLOWED"
                             provider_confirmed_at = time.time()
-                            detail = f"Autonomous {proposed_action} passed all 14 ECA checks and confirmed provider status={provider_status}."
+                            detail = f"Autonomous {proposed_action} passed all 14 ECA checks and confirmed live PayPal status={provider_status}."
                         else:
                             final_status = "BLOCKED_BY_ECA"
                             eca_verdict = f"REFUSED ({','.join(exe.get('failed_checks', []))})"
@@ -488,6 +501,11 @@ def process_durable_event(
                 eca_verdict = "AFTER_EXECUTION_CLAIM"
                 provider_status = "REFUND_ESCALATED"
                 detail = "Cancellation arrived after atomic execution claim; flagged refund_required=True and escalated for refund review."
+                if order:
+                    MerchantOrderService(store)._orders().document(oid).set(
+                        {"refund_required": True, "refund_status": "REFUND_ESCALATED", "updated_ts": time.time()},
+                        merge=True,
+                    )
 
         # 3. PAYMENT.CAPTURE.COMPLETED -> Close Case & Record Pending-Label Learning Event (NOT a Fraud Label)
         elif etype == "PAYMENT.CAPTURE.COMPLETED":

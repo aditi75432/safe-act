@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import asyncio
 import time
 import uuid
 from typing import Any
@@ -582,7 +583,7 @@ def customer_cancel_order(order_id: str, req: CustomerActionReq) -> dict[str, An
     return {**res, "durable_event": evt}
 
 
-@app.post("/customer/orders/{order_id}/confirm")
+@app.post("/customer/orders/{order_id}/confirm", dependencies=[Depends(require_dashboard_caller)])
 def customer_confirm_order(order_id: str, req: CustomerActionReq) -> dict[str, Any]:
     """Authenticated customer confirms 'This was me' (requires valid HMAC customer_token)."""
     store, _, _ = _init_services()
@@ -592,6 +593,8 @@ def customer_confirm_order(order_id: str, req: CustomerActionReq) -> dict[str, A
         raise HTTPException(status_code=404, detail="Order not found")
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/webhooks/paypal", dependencies=[Depends(require_dashboard_caller)])
@@ -1010,7 +1013,7 @@ async def process_pubsub_event(request: Request) -> dict[str, Any]:
     if not event_id:
         raise HTTPException(status_code=400, detail="Missing event_id in Pub/Sub message")
     store, pdp, gw = _init_services()
-    return process_durable_event(store, pdp, gw, event_id, dry_run=bool(body.get("dry_run", False)))
+    return await asyncio.to_thread(process_durable_event, store, pdp, gw, event_id, dry_run=bool(body.get("dry_run", False)))
 
 
 @app.post("/internal/events/sweep", dependencies=[Depends(require_pubsub_or_dashboard_caller)])

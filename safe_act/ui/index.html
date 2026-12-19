@@ -151,6 +151,19 @@
       </div>
     </div>
 
+    <!-- Live Autonomous Timeline Output -->
+    <div id="autopilot-panel" class="card p-6 border-purple-500/40">
+      <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
+        <div>
+          <div class="text-xs text-purple-300 uppercase tracking-wider font-bold">Live Autonomous Agent &amp; Firewall Execution Trace</div>
+          <h3 id="autopilot-verdict" class="text-base font-bold text-slate-200 mt-0.5">Ready &mdash; select any scenario above to watch live steps here</h3>
+        </div>
+        <div id="autopilot-meta" class="text-xs mono text-slate-400"></div>
+      </div>
+      <div id="autopilot-steps" class="mt-4 space-y-3"><div class="text-xs text-slate-500">Real PayPal Sandbox order creation, isolated Tier-1 Gemini ADK reasoning, Tier-2 delegated policy evaluation, Firestore atomic lock enforcement, and SHA-256 audit verification will appear right here.</div></div>
+      <p id="autopilot-scope-note" class="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400"></p>
+    </div>
+
     <!-- Real-Time Autonomous Event Feed (Firestore Backed) -->
     <div class="card p-6">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -163,7 +176,7 @@
         </div>
         <button onclick="loadLiveEvents()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-semibold">Refresh</button>
       </div>
-      <div class="overflow-x-auto">
+      <div class="overflow-x-auto max-h-72 overflow-y-auto">
         <table class="w-full text-left text-xs">
           <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-800">
             <tr>
@@ -184,18 +197,6 @@
       </div>
     </div>
 
-    <!-- Live Autonomous Timeline Output -->
-    <div id="autopilot-panel" class="card p-6 hidden">
-      <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
-        <div>
-          <div class="text-xs text-slate-400 uppercase tracking-wider font-semibold">Live Execution Trace</div>
-          <h3 id="autopilot-verdict" class="text-lg font-extrabold text-white mt-0.5">Running live on Google Cloud Run...</h3>
-        </div>
-        <div id="autopilot-meta" class="text-xs mono text-slate-400"></div>
-      </div>
-      <div id="autopilot-steps" class="mt-4 space-y-3"></div>
-      <p id="autopilot-scope-note" class="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400"></p>
-    </div>
   </main>
 
   <main id="view-shopper" class="hidden max-w-7xl mx-auto px-4 mt-6 space-y-6">
@@ -722,19 +723,27 @@
           : o.status.includes("VOIDED") ? "text-amber-300 bg-amber-500/15 border-amber-500/30"
           : o.status.includes("CAPTURED") || o.status.includes("CONFIRMED") ? "text-emerald-300 bg-emerald-500/15 border-emerald-500/30"
           : "text-blue-300 bg-blue-500/15 border-blue-500/30";
+        const ppSt = (o.paypal_status || "").toUpperCase();
+        const isVoided = o.status === "CUSTOMER_CANCELLED" || o.status === "VOIDED" || ppSt === "VOIDED";
+        const isCaptured = o.status === "CAPTURED" || o.status === "COMPLETED" || ppSt === "CAPTURED" || ppSt === "COMPLETED";
+        const isRefundEsc = o.refund_status === "REFUND_ESCALATED" || Boolean(o.refund_required);
+        const isTerminal = isVoided || isCaptured || isRefundEsc;
+        const badgeText = isRefundEsc
+          ? `${o.status} · REFUND_ESCALATED`
+          : (ppSt === "VOIDED" && o.status !== "VOIDED" ? `${o.status} · VOIDED` : o.status);
         return `<div class="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 space-y-2">
           <div class="flex items-center justify-between gap-2">
             <div>
               <div class="text-sm font-bold text-white">${o.item_name}</div>
               <div class="text-[11px] mono text-slate-400">${o.order_id} &middot; $${Number(o.amount_usd).toFixed(2)}</div>
             </div>
-            <span class="text-[10px] mono px-2 py-0.5 rounded-full border ${stColor}">${o.status}</span>
+            <span class="text-[10px] mono px-2 py-0.5 rounded-full border ${isRefundEsc ? "text-amber-200 bg-amber-500/20 border-amber-500/40" : stColor}">${badgeText}</span>
           </div>
           <div class="text-[11px] text-slate-400 mono truncate">PayPal: ${o.paypal_authorization_id ? "Auth " + o.paypal_authorization_id : "Order " + o.paypal_order_id}</div>
           <div class="flex flex-wrap gap-1.5 pt-1">
-            ${!o.paypal_authorization_id && o.approve_url ? `<a href="${o.approve_url}" target="_blank" class="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[11px] font-medium">Approve on PayPal &nearr;</a>` : ""}
-            <button onclick="shopperOrderAction('${o.order_id}', 'cancel')" class="px-2.5 py-1 rounded bg-rose-950/80 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-[11px] font-medium">Cancel Order</button>
-            <button onclick="shopperOrderAction('${o.order_id}', 'confirm')" class="px-2.5 py-1 rounded bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium">Confirm "This Was Me"</button>
+            ${!isTerminal && !o.paypal_authorization_id && o.approve_url ? `<a href="${o.approve_url}" target="_blank" class="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[11px] font-medium">Approve on PayPal &nearr;</a>` : ""}
+            ${!isVoided && !isRefundEsc ? `<button onclick="shopperOrderAction('${o.order_id}', 'cancel')" class="px-2.5 py-1 rounded bg-rose-950/80 hover:bg-rose-900 border border-rose-500/40 text-rose-200 text-[11px] font-medium">${isCaptured ? "Request Refund / Cancel" : "Cancel Order"}</button>` : ""}
+            ${!isTerminal && o.status !== "CUSTOMER_CONFIRMED_LEGIT" ? `<button onclick="shopperOrderAction('${o.order_id}', 'confirm')" class="px-2.5 py-1 rounded bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium">Confirm "This Was Me"</button>` : ""}
             <button onclick="openInMerchantOps('${o.order_id}')" class="ml-auto px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]">Inspect in Ops &rarr;</button>
           </div>
         </div>`;
@@ -1218,11 +1227,16 @@
 
       panel.classList.remove("hidden");
       verdictEl.className = "text-lg font-extrabold text-amber-300 mt-0.5";
-      verdictEl.textContent = "Executing live across PayPal Sandbox, Gemini 4 ADK & Firestore...";
-      metaEl.textContent = "Please wait ~4-8s (real LLM + Cloud Run + PayPal API calls)";
-      stepsEl.innerHTML = '<div class="text-xs text-slate-400 animate-pulse">Running autonomous pipeline...</div>';
+      verdictEl.textContent = "Executing live across PayPal Sandbox, Gemini ADK & Firestore...";
+      const startedAt = performance.now();
+      const timerId = setInterval(() => {
+        const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+        metaEl.textContent = `Live Cloud Run + PayPal + Gemini execution... ${sec}s`;
+      }, 150);
+      stepsEl.innerHTML = '<div class="text-xs text-slate-300 animate-pulse">1. Creating PayPal Sandbox order &rarr; 2. Running isolated Tier-1 Gemini ADK &rarr; 3. Enforcing Tier-2 Firestore lock...</div>';
       noteEl.textContent = "";
       btns.forEach(b => { if (b) b.disabled = true; });
+      panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
       try {
         const resp = await fetch("/api/autopilot/run", {
@@ -1230,7 +1244,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ scenario }),
         });
-        const d = await resp.json();
+        const rawText = await resp.text();
+        let d;
+        try {
+          d = JSON.parse(rawText);
+        } catch (_) {
+          throw new Error(`HTTP ${resp.status}: ${rawText.slice(0, 200)}`);
+        }
         if (!resp.ok) throw new Error(d.detail || JSON.stringify(d));
 
         const isBlockedWin = (d.verdict || "").includes("BLOCKED");
@@ -1266,6 +1286,7 @@
         verdictEl.textContent = "Autopilot Run Error";
         stepsEl.innerHTML = `<div class="text-xs mono text-rose-300">${err.message}</div>`;
       } finally {
+        clearInterval(timerId);
         btns.forEach(b => { if (b) b.disabled = false; });
       }
     }
