@@ -8,3 +8,5 @@ __pycache__/
 *.pem
 results/
 artifacts/*.joblib
+
+!artifacts/lgbm_risk_model.joblib
