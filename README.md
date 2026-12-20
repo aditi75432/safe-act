@@ -8,6 +8,7 @@
 | **Live Demo (3:45 mins)** | [Watch Live Demo](https://youtu.be/SC6tOe68gUY) |
 | **Detailed Explanation (2:30 mins)** | [Watch Detailed Explanation](https://www.youtube.com/watch?v=lTfW06LZR8s) |
 | **Live App on Cloud** | [Live App](https://safe-act-dashboard-6nrb2zzg4a-el.a.run.app) |
+| **Security Engineer & Research Lab Credential** | sa-ops--ncNLt07AYFN4jYHls7xkdH2 |
 ---
 
 ## 1. The Problem & Why It Matters Right Now
